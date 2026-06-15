@@ -1,3 +1,10 @@
+/**
+ * Main seed script — creates admin, staff users, events, and role permissions.
+ * This is the default script run by `npx prisma db seed` / `npm run db:seed`.
+ *
+ * For bulk test-user seeding (50 mock users with payments), run separately:
+ *   npm run db:seed:users          (see prisma/seed-users.ts)
+ */
 import { Permission, PrismaClient, Role } from '@prisma/client'
 import { hash } from 'bcryptjs'
 

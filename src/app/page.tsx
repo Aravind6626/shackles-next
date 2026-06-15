@@ -2,6 +2,9 @@ import { CountdownOptimized } from "@/components/features/CountdownOptimized";
 
 export const revalidate = 3600; // Cache for 1 hour (ISR)
 
+const eventDateDisplay = process.env.EVENT_DATE_DISPLAY ?? "TBA";
+const eventLocation = process.env.EVENT_LOCATION ?? "Karaikudi";
+
 const aboutCards = [
   {
     title: "Alagappa Chettiar Government College of Engineering and Technology",
@@ -49,7 +52,7 @@ export default function Home() {
           <div className="flex flex-wrap items-center gap-3 text-sm text-gray-700">
             <div className="flex items-center gap-2 rounded-full border border-gray-200 px-3 py-2">
               <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden />
-              <span>October 23–24, 2025 · Karaikudi</span>
+              <span>{eventDateDisplay} · {eventLocation}</span>
             </div>
             <div className="flex items-center gap-2 rounded-full border border-gray-200 px-3 py-2">
               <span className="h-2 w-2 rounded-full bg-gray-900" aria-hidden />
@@ -63,7 +66,7 @@ export default function Home() {
 
       <section id="experience" className="flex flex-col gap-4 md:gap-6">
         <div className="flex flex-col gap-2">
-          <h1 className="text-center text-4xl sm:text-5xl font-semibold tracking-tight text-gray-900 md:text-6xl">Welcome, player</h1>
+          <h2 className="text-center text-4xl sm:text-5xl font-semibold tracking-tight text-gray-900 md:text-6xl">Welcome, player</h2>
         </div>
       </section>
 
