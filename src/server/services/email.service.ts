@@ -28,6 +28,7 @@ export async function sendPaymentVerificationEmail(input: {
   shacklesId: string;
   packageType: string;
   eventYear: number;
+  qrImageUrl?: string;
   qrImageBuffer?: Buffer;
 }): Promise<{ success: boolean; error?: string }> {
   const userName = escapeHtml(input.userName);
@@ -37,10 +38,12 @@ export async function sendPaymentVerificationEmail(input: {
   );
   const dashboardUrl = `${appUrl}/userDashboard`;
 
-  const qrSection = input.qrImageBuffer
+  // Prefer public URL (works in all email clients); fall back to dashboard message
+  const qrSrc = input.qrImageUrl || null;
+  const qrSection = qrSrc
     ? `<div style="margin-top:20px;text-align:center">
          <p style="margin:0 0 8px;font-size:13px;color:#555">Your Event QR Code</p>
-         <img src="cid:qrcode" alt="Your QR Code"
+         <img src="${qrSrc}" alt="Your QR Code"
               style="display:block;margin:0 auto;width:200px;height:200px;border:1px solid #e0e0e0;border-radius:8px" />
          <p style="margin-top:8px;font-size:11px;color:#999">Show this QR at all stations</p>
        </div>`
@@ -72,22 +75,11 @@ export async function sendPaymentVerificationEmail(input: {
       </p>
     </div>`;
 
-  const attachments: InlineAttachment[] = [];
-  if (input.qrImageBuffer) {
-    attachments.push({
-      filename: 'qr-code.png',
-      content: input.qrImageBuffer,
-      contentType: 'image/png',
-      cid: 'qrcode',
-    });
-  }
-
   try {
     return await sendEmailHybrid(
       input.userEmail,
       `Payment Verified — Shackles Symposium ${input.eventYear}`,
-      html,
-      attachments.length > 0 ? attachments : undefined
+      html
     );
   } catch (err) {
     safeLogError('sendPaymentVerificationEmail error', err, { email: input.userEmail });

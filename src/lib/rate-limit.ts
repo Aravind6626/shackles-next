@@ -107,19 +107,18 @@ export function createRateLimiter(
  * Tries multiple methods to identify client
  */
 export function getClientIdentifier(request: Request): string {
-  // Try header-based identification
-  const forwardedFor = request.headers.get("x-forwarded-for");
-  if (forwardedFor) {
-    return forwardedFor.split(",")[0].trim();
-  }
+  // Use trusted header proxies before falling back to X-Forwarded-For
+  const cfConnectingIp = request.headers.get("cf-connecting-ip");
+  if (cfConnectingIp) return cfConnectingIp;
 
   const realIp = request.headers.get("x-real-ip");
-  if (realIp) {
-    return realIp;
-  }
+  if (realIp) return realIp;
+
+  const forwardedFor = request.headers.get("x-forwarded-for");
+  if (forwardedFor) return forwardedFor.split(",")[0].trim();
 
   // Fallback (unlikely in production)
-  return "unknown";
+  return "127.0.0.1";
 }
 
 /**

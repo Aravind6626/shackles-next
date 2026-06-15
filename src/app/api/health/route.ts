@@ -25,7 +25,8 @@ export async function GET() {
     await prisma.$queryRaw`SELECT 1`;
     dbStatus = "ok";
   } catch (err) {
-    dbMessage = err instanceof Error ? err.message : "unknown error";
+    console.error("[health] DB error:", err);
+    dbMessage = "database connection failed";
   }
 
   // --- Valkey check ---
@@ -45,8 +46,9 @@ export async function GET() {
       valkeyMessage = "Valkey client not available";
     }
   } catch (err) {
+    console.error("[health] Valkey error:", err);
     valkeyStatus = "error";
-    valkeyMessage = err instanceof Error ? err.message : "unknown error";
+    valkeyMessage = "valkey connection failed";
   }
 
   const latencyMs = Date.now() - start;

@@ -95,8 +95,12 @@ async function sendViaNodemailer(to: string, subject: string, html: string, atta
 }
 
 async function sendEmailHybrid(to: string, subject: string, html: string, attachments?: InlineAttachment[]): Promise<{ success: boolean; error?: string }> {
-  // In production try Resend first
-  if (resendApiKey && process.env.NODE_ENV !== 'development') {
+  const provider = process.env.EMAIL_PROVIDER?.split('|')[0]?.trim().toLowerCase();
+  const forceResend = provider === 'resend';
+  const forceSmtp = provider === 'smtp';
+
+  // In production try Resend first, or if explicitly configured to use resend
+  if (resendApiKey && (forceResend || (!forceSmtp && process.env.NODE_ENV !== 'development'))) {
     const result = await sendViaResend(to, subject, html, attachments);
     if (result.success) {
       safeLogInfo('[EMAIL]', `Sent via Resend to ${to}`);

@@ -179,7 +179,6 @@ export default function EventCategoryPage({
   }, []);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     void fetchMyRegistrations();
   }, [fetchMyRegistrations]);
 
@@ -202,7 +201,6 @@ export default function EventCategoryPage({
 
   useEffect(() => {
     if (inviteHandled || !teamCodeFromUrl || events.length === 0) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setInviteHandled(true);
 
     // Find the team event that matches (team events only have teamCode-based join)

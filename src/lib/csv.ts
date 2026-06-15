@@ -53,7 +53,11 @@ export function parseCsv(content: string): string[][] {
 export function stringifyCsvRow(values: Array<string | number | boolean | null | undefined>) {
   return values
     .map((value) => {
-      const normalized = value == null ? "" : String(value);
+      let normalized = value == null ? "" : String(value);
+      // Prevent CSV Injection (Formula Injection)
+      if (/^[=+\-@\t\r]/.test(normalized)) {
+        normalized = "'" + normalized;
+      }
       if (/[",\n\r]/.test(normalized)) {
         return `"${normalized.replace(/"/g, '""')}"`;
       }

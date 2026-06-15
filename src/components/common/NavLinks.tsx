@@ -32,7 +32,6 @@ export function NavLinks() {
   const handleLogout = useCallback((e?: React.MouseEvent) => {
     e?.preventDefault();
     e?.stopPropagation();
-    console.log("Logout clicked");
   }, []);
 
   const handleMobileMenuClose = useCallback(() => {

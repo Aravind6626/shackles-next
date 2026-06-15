@@ -7,7 +7,6 @@ import { createRateLimiter } from "@/lib/rate-limit";
 import { getSpacesClient, getSpacesConfig } from "@/lib/digitalocean/spaces";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 
-export const maxDuration = 300; // 5 minutes max duration for large downloads
 export const dynamic = "force-dynamic";
 
 export async function GET(
@@ -22,7 +21,7 @@ export async function GET(
     if (ratelimit) {
       // In app/api routes using NextRequest, we can use IP or a generic admin identifier
       // Since assertAdminOrCoordinator checks session, we'll use IP as a fallback
-      const ip = req.headers.get("x-forwarded-for") || "127.0.0.1";
+      const ip = req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "127.0.0.1";
       const { success } = await ratelimit.limit(`download_abstracts:${ip}`);
       if (!success) {
         return new NextResponse("Too many requests. Please try again later.", { status: 429 });
@@ -106,7 +105,7 @@ export async function GET(
             }
             const urlObj = new URL(sub.abstractUrl);
             ext = urlObj.pathname.split('.').pop() || 'pdf';
-            // @ts-ignore
+            // @ts-expect-error - Readable.fromWeb type definition mismatch with fetch body
             nodeStream = Readable.fromWeb(response.body);
           } else if (sub.abstractUrl.startsWith("/api/")) {
             // Legacy Local API URL
@@ -114,7 +113,7 @@ export async function GET(
             const response = await fetch(fullUrl);
             if (!response.ok || !response.body) continue;
             ext = sub.abstractUrl.split('.').pop() || 'pdf';
-            // @ts-ignore
+            // @ts-expect-error - Readable.fromWeb type definition mismatch with fetch body
             nodeStream = Readable.fromWeb(response.body);
           } else {
             // Raw S3/Spaces Object Key (New Secure Format)

@@ -88,7 +88,7 @@ model Payment {
   rejectionReason      String?
   userId               String               @unique
   createdAt            DateTime             @default(now())
-  user                 User                 @relation(fields: [userId], references: [id])
+  user                 User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([captureSource, status, createdAt])
   @@index([paymentChannel, status, createdAt])
@@ -106,7 +106,7 @@ model OnSpotProfile {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
   createdByUser   User?    @relation("OnSpotProfileCreator", fields: [createdByUserId], references: [id])
-  user            User     @relation(fields: [userId], references: [id])
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([createdByUserId, createdAt])
   @@index([stationId, createdAt])
@@ -117,48 +117,48 @@ model Accommodation {
   days      String[]
   userId    String   @unique
   createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id])
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Event {
-  id                String                 @id @default(cuid())
-  name              String
-  year              Int                    @default(dbgenerated("(EXTRACT(year FROM CURRENT_DATE))::integer"))
-  type              String?
-  category          EventCategory?
-  dayLabel          String?
-  date              DateTime?
-  endDate           DateTime?
-  description       String?
-  rulesUrl          String?
-  submissionUrl     String?
-  submissionDeadline DateTime?
-  requiresDocumentSubmission Boolean @default(false)
-  coordinatorName   String?
-  coordinatorPhone  String?
-  trainerName       String?
-  contactName       String?
-  contactPhone      String?
-  participationMode EventParticipationMode @default(INDIVIDUAL)
-  allDay            Boolean                @default(false)
-  isAllDay          Boolean                @default(false)
-  teamMinSize       Int?
-  teamMaxSize       Int?
-  maxTeams          Int?
-  maxParticipants   Int?
-  isActive          Boolean                @default(true)
-  isArchived        Boolean                @default(false)
-  isTemplate        Boolean                @default(false)
-  templateSourceId  String?
-  createdAt         DateTime               @default(now())
-  updatedAt         DateTime               @updatedAt
-  templateSource    Event?                 @relation("EventTemplateSource", fields: [templateSourceId], references: [id], onDelete: SetNull)
-  templateCopies    Event[]                @relation("EventTemplateSource")
-  registrations      EventRegistration[]
-  staffAssignments   EventStaffAssignment[]
-  markingCriteria    MarkingCriteria?
-  teams              Team[]
-  paperSubmissions   PaperSubmission[]
+  id                         String                 @id @default(cuid())
+  name                       String
+  year                       Int                    @default(dbgenerated("(EXTRACT(year FROM CURRENT_DATE))::integer"))
+  type                       String?
+  category                   EventCategory?
+  dayLabel                   String?
+  date                       DateTime?
+  endDate                    DateTime?
+  description                String?
+  rulesUrl                   String?
+  submissionUrl              String?
+  submissionDeadline         DateTime?
+  requiresDocumentSubmission Boolean                @default(false)
+  coordinatorName            String?
+  coordinatorPhone           String?
+  trainerName                String?
+  contactName                String?
+  contactPhone               String?
+  participationMode          EventParticipationMode @default(INDIVIDUAL)
+  allDay                     Boolean                @default(false)
+  isAllDay                   Boolean                @default(false)
+  teamMinSize                Int?
+  teamMaxSize                Int?
+  maxTeams                   Int?
+  maxParticipants            Int?
+  isActive                   Boolean                @default(true)
+  isArchived                 Boolean                @default(false)
+  isTemplate                 Boolean                @default(false)
+  templateSourceId           String?
+  createdAt                  DateTime               @default(now())
+  updatedAt                  DateTime               @updatedAt
+  templateSource             Event?                 @relation("EventTemplateSource", fields: [templateSourceId], references: [id], onDelete: SetNull)
+  templateCopies             Event[]                @relation("EventTemplateSource")
+  registrations              EventRegistration[]
+  staffAssignments           EventStaffAssignment[]
+  markingCriteria            MarkingCriteria?
+  teams                      Team[]
+  paperSubmissions           PaperSubmission[]
 
   @@unique([year, name])
   @@index([year, isArchived, isActive])
@@ -257,7 +257,7 @@ model EventRegistration {
   year              Int?
   event             Event                  @relation(fields: [eventId], references: [id], onDelete: Cascade)
   team              Team?                  @relation(fields: [teamId], references: [id])
-  user              User                   @relation(fields: [userId], references: [id])
+  user              User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, eventId])
   @@index([year, eventId])
@@ -508,31 +508,31 @@ enum TeamMemberRole {
 }
 
 model PaperSubmission {
-  id                      String               @id @default(cuid())
-  teamId                  String               @unique
-  eventId                 String
+  id      String @id @default(cuid())
+  teamId  String @unique
+  eventId String
 
   // Phase 1: Abstract (Uploaded file URL)
-  abstractUrl             String?
-  abstractSubmittedAt     DateTime?
-  abstractDeadline        DateTime?
+  abstractUrl         String?
+  abstractSubmittedAt DateTime?
+  abstractDeadline    DateTime?
 
   // Phase 2: Selection
-  selectionStatus         PaperSelectionStatus @default(PENDING)
-  selectedAt              DateTime?
-  selectedBy              String?
-  selectionNote           String?
+  selectionStatus PaperSelectionStatus @default(PENDING)
+  selectedAt      DateTime?
+  selectedBy      String?
+  selectionNote   String?
 
   // Phase 3: Presentation (Uploaded file URL for selected teams)
   presentationUrl         String?
   presentationSubmittedAt DateTime?
   presentationDeadline    DateTime?
 
-  createdAt               DateTime             @default(now())
-  updatedAt               DateTime             @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  team                    Team                 @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  event                   Event                @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  team  Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
   @@unique([teamId, eventId])
   @@index([eventId, selectionStatus])

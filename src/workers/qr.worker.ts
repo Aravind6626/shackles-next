@@ -9,6 +9,7 @@ import { encodeQrPayload } from "@/server/services/qr.service";
 import { safeLogInfo, safeLogError } from "@/lib/safe-log";
 import { promises as fs } from "fs";
 import path from "path";
+import crypto from "crypto";
 
 async function processQRGeneration(job: Job<QRJobData>) {
   const { userId, shacklesId, qrToken, registrationType, year } = job.data;
@@ -33,7 +34,12 @@ async function processQRGeneration(job: Job<QRJobData>) {
     // 3. Storage
     const month = String(new Date().getUTCMonth() + 1).padStart(2, "0");
     const typeSegment = registrationType.toLowerCase();
-    const spacesKey = `qr-codes/${year}/${month}/${typeSegment}/${shacklesId}.png`;
+    
+    // Add 16 characters of random entropy to prevent predictable URLs (IDOR vulnerability)
+    const entropy = crypto.randomBytes(8).toString("hex");
+    const fileName = `${shacklesId}-${entropy}.png`;
+    
+    const spacesKey = `qr-codes/${year}/${month}/${typeSegment}/${fileName}`;
 
     const storageProvider = getStorageProvider();
     let qrPath: string;
@@ -41,17 +47,18 @@ async function processQRGeneration(job: Job<QRJobData>) {
     if (shouldUseLocal(storageProvider)) {
       const storageDir = path.join(process.cwd(), "storage", "qr-codes");
       const fileDir = path.join(storageDir, year.toString(), month, typeSegment);
-      const filePath = path.join(fileDir, `${shacklesId}.png`);
+      const filePath = path.join(fileDir, fileName);
       
       await fs.mkdir(fileDir, { recursive: true });
       await fs.writeFile(filePath, qrBuffer);
-      qrPath = `qr-codes/${year}/${month}/${typeSegment}/${shacklesId}.png`;
+      qrPath = `qr-codes/${year}/${month}/${typeSegment}/${fileName}`;
     } else {
       await uploadToSpaces({
         key: spacesKey,
         body: qrBuffer,
         contentType: "image/png",
         upsert: true,
+        acl: "public-read",
       });
       qrPath = spacesKey;
     }
@@ -65,7 +72,7 @@ async function processQRGeneration(job: Job<QRJobData>) {
       },
     });
 
-    // 5. Send Payment Verified Email (with QR code embedded inline)
+    // 5. Send Payment Verified Email (with QR code as public URL)
     try {
       const user = await prisma.user.findUnique({
         where: { id: userId },
@@ -79,6 +86,11 @@ async function processQRGeneration(job: Job<QRJobData>) {
       });
 
       if (user?.email && user.shacklesId) {
+        // Always generate a public CDN URL for the email
+        const cdnBase = process.env.DO_SPACES_CDN_BASE_URL || "https://shackles-dev.sgp1.cdn.digitaloceanspaces.com";
+        const qrImageUrl = `${cdnBase.replace(/\/$/, "")}/${qrPath}`;
+
+
         const { sendPaymentVerificationEmail } = await import("@/server/services/email.service");
         await sendPaymentVerificationEmail({
           userEmail: user.email,
@@ -86,9 +98,9 @@ async function processQRGeneration(job: Job<QRJobData>) {
           shacklesId: user.shacklesId,
           packageType: user.payment?.packageType || "EVENT_ONLY",
           eventYear: year,
-          qrImageBuffer: qrBuffer,
+          qrImageUrl,
         });
-        safeLogInfo('[QRWorker]', `Payment verification email (with QR) sent to ${user.email}`);
+        safeLogInfo('[QRWorker]', `Payment verification email sent to ${user.email}`);
       }
     } catch (emailError) {
       // Non-fatal: QR was generated successfully, just log the email failure

@@ -5,7 +5,7 @@
  */
 
 // Load environment variables if not running through a loader that does it
-// import "dotenv/config"; 
+import "dotenv/config"; 
 
 import { qrWorker } from "./workers/qr.worker";
 import { csvWorker } from "./workers/csv.worker";

@@ -38,6 +38,7 @@ export async function uploadToSpaces(params: {
   body: Buffer;
   contentType: string;
   upsert?: boolean;
+  acl?: "private" | "public-read";
 }) {
   const config = getSpacesConfig();
   const client = getSpacesClient();
@@ -47,7 +48,7 @@ export async function uploadToSpaces(params: {
     Key: params.key,
     Body: params.body,
     ContentType: params.contentType,
-    ACL: "private",
+    ACL: params.acl || "private",
     ...(params.upsert ? {} : { IfNoneMatch: "*" }),
   });
 

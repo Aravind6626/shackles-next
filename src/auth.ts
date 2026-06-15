@@ -66,13 +66,6 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     maxAge: 7 * 24 * 60 * 60, // 7 days
     updateAge: 24 * 60 * 60,  // 1 day
   },
-  events: {
-    async signIn({ user }) {
-      console.log(`[Auth] User signed in: ${user?.email?.replace(/(.{2}).+(@.+)/, '$1***$2')}`);
-    },
-    async signOut() {
-      console.log(`[Auth] User signed out`);
-    },
-  },
+
 });
 
