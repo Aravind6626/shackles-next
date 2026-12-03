@@ -1,17 +1,15 @@
 services:
-  # PostgreSQL database
+  # PostgreSQL database with pgvector pre-installed for RAG embeddings
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: shackles-local-db
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
       POSTGRES_DB: ${POSTGRES_DB:-shackles_symposium}
-    # In production, do NOT expose this port externally — only pgbouncer should
-    # be reachable by the app. Uncomment below for local debugging only.
     ports:
-      - "5433:5432"
+      - "5436:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -19,26 +17,45 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    # Tuned for a VPS with 4–8 GB RAM serving 500+ concurrent users
     command: >
       postgres
-        -c max_connections=300
-        -c shared_buffers=1GB
-        -c effective_cache_size=3GB
+        -c max_connections=100
+        -c shared_buffers=256MB
+        -c effective_cache_size=768MB
         -c work_mem=16MB
-        -c maintenance_work_mem=256MB
+        -c maintenance_work_mem=128MB
         -c wal_buffers=16MB
         -c checkpoint_completion_target=0.9
         -c random_page_cost=1.1
         -c log_min_duration_statement=500
         -c log_statement=none
 
-  # PgBouncer — connection pooler (sits between app ↔ Postgres)
-  # With 500+ concurrent users, Prisma can open many connections quickly.
-  # PgBouncer pools them so Postgres only sees a manageable number.
+  # Valkey — Redis-compatible in-memory store for rate limiting and BullMQ
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: shackles-local-valkey
+    restart: always
+    command: >
+      valkey-server
+        --appendonly yes
+        --maxmemory 128mb
+        --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- Production / Full-Stack Services (excluded from default local `docker compose up -d`) ---
+
   pgbouncer:
     image: edoburu/pgbouncer:latest
     container_name: shackles-pgbouncer
+    profiles: ["production"]
     restart: always
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-shackles_symposium}
@@ -60,15 +77,14 @@ services:
       timeout: 5s
       retries: 5
 
-  # Run Prisma migrations (one-time init — uses DIRECT connection, not pooler)
   init-db:
     image: node:20-alpine
     container_name: shackles-init-db
+    profiles: ["production"]
     working_dir: /app
     volumes:
       - .:/app
     environment:
-      # Migrations MUST use direct connection (not PgBouncer)
       - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-shackles_symposium}
       - DIRECT_DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-shackles_symposium}
     depends_on:
@@ -76,37 +92,14 @@ services:
         condition: service_healthy
     command: sh -c "apk add --no-cache openssl && npm install && npx prisma migrate deploy"
 
-  # Valkey — Redis-compatible in-memory store for BullMQ workers and rate limiting
-  # Valkey is a Linux Foundation fork of Redis with full wire-protocol compatibility.
-  valkey:
-    image: valkey/valkey:8-alpine
-    container_name: shackles-local-valkey
-    restart: always
-    command: >
-      valkey-server
-        --appendonly yes
-        --maxmemory 128mb
-        --maxmemory-policy allkeys-lru
-    # Do NOT expose in production — only accessible within Docker network
-    ports:
-      - "6379:6379"
-    volumes:
-      - valkey_data:/data
-    healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # Background job workers (CSV exports, QR generation, etc.)
   worker:
     build:
       context: .
       dockerfile: Dockerfile.worker
     container_name: shackles-worker
+    profiles: ["production"]
     restart: always
     environment:
-      # Worker uses PgBouncer for runtime queries
       - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@pgbouncer:5432/${POSTGRES_DB:-shackles_symposium}?pgbouncer=true
       - DIRECT_DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-shackles_symposium}
       - VALKEY_URL=redis://valkey:6379
@@ -127,19 +120,17 @@ services:
       init-db:
         condition: service_completed_successfully
 
-  # Main Next.js Application
   app:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: shackles-app
+    profiles: ["production"]
     restart: always
     ports:
       - "3000:3000"
     environment:
-      # App uses PgBouncer for runtime queries (pooled)
       - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@pgbouncer:5432/${POSTGRES_DB:-shackles_symposium}?pgbouncer=true
-      # Direct connection for any ad-hoc migrations or introspection
       - DIRECT_DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-shackles_symposium}
       - VALKEY_URL=redis://valkey:6379
       - NODE_ENV=production

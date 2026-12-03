@@ -78,6 +78,7 @@ export async function cloneTemplateEventsToYear(input: BootstrapInput): Promise<
           name: template.name,
           year: input.targetYear,
           type: template.type,
+          category: template.category ?? (template.type === "WORKSHOP" ? "WORKSHOP" : "EVENT"),
           dayLabel: template.dayLabel,
           date: template.date,
           endDate: template.endDate,

@@ -1,72 +1,213 @@
-import { GoogleGenAI } from '@google/genai';
-import { symposiumContext } from '@/data/events-context';
+import pg from "pg";
+import { GoogleGenAI } from "@google/genai";
 
-export interface ProcessChatParams {
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
-  userId: string;
+const { Pool } = pg;
+
+const EMBED_MODEL = process.env.GEMINI_EMBED_MODEL || "gemini-embedding-001";
+const DECISION_MODEL = process.env.GEMINI_DECISION_MODEL || "gemini-decision-1";
+const LITE_MODEL = process.env.GEMINI_LITE_MODEL || "gemini-3.5-flash-lite";
+const FLASH_MODEL = process.env.GEMINI_FLASH_MODEL || "gemini-3.8-flash";
+
+const DB_URL =
+    process.env.DIRECT_DATABASE_URL ||
+    process.env.DATABASE_URL ||
+    "postgresql://postgres:password@localhost:5436/shackles_symposium";
+
+const pool = new Pool({ connectionString: DB_URL });
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+
+export interface ChatMessageInput {
+  role: "user" | "assistant";
+  content: string;
 }
 
-export async function processChatStream({ messages, userId }: ProcessChatParams) {
-  try {
-    void userId;
+interface RuleChunkRow {
+  event_slug: string;
+  source_file: string;
+  doc_title: string;
+  section: string;
+  content: string;
+}
 
-    const ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY || '',
-    });
+function normalizeVector(values: number[]): number[] {
+  const norm = Math.hypot(...values);
+  if (!norm) return values;
+  return values.map((v) => v / norm);
+}
 
-    // Format messages for @google/genai
-    const formattedMessages = messages.map(msg => ({
-      role: msg.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: msg.content }],
-    }));
-
-    // Start streaming content
-    const stream = await ai.models.generateContentStream({
-      model: 'gemini-2.5-flash',
-      contents: formattedMessages,
-      config: {
-      systemInstruction: `You are Mickey, the cheerful Shackles Symposium mascot and AI assistant.
-    Your job is to help attendees navigate the symposium, recommend events, and answer questions about rules, venue, and registration.
-    Keep your tone warm, confident, and slightly playful, but stay concise and factual.
-    When it feels natural, mention that Mickey is helping them, but do not overdo the character voice.
-
-Use the following strict context about the symposium to answer questions. If the user asks something not covered in this context, politely tell them you don't have that information but they can check the website or contact the organizers. Keep your answers brief and straight to the point. Do not make up any information.
-
-<CONTEXT>
-${symposiumContext}
-</CONTEXT>
-
-If you are recommending an event, briefly mention its type. If they ask how to register, tell them to navigate to the specific event page.`,
-        temperature: 0.2,
-      }
-    });
-
-    // Create a ReadableStream to pipe back to the client
-    const readableStream = new ReadableStream({
-      async start(controller) {
-        try {
-          for await (const chunk of stream) {
-            if (chunk.text) {
-              controller.enqueue(new TextEncoder().encode(chunk.text));
-            }
-          }
-          controller.close();
-        } catch (err) {
-          controller.error(err);
-        }
-      }
-    });
-
-    return new Response(readableStream, {
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Transfer-Encoding': 'chunked',
-        'Cache-Control': 'no-cache, no-transform',
-      },
-    });
-
-  } catch (error) {
-    console.error('[AI Service] Error processing chat stream:', error);
-    throw error;
+function getLatestUserQuestion(messages: ChatMessageInput[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user" && messages[i].content.trim()) {
+      return messages[i].content.trim();
+    }
   }
+  return "";
+}
+
+async function embedQuery(text: string): Promise<number[]> {
+  const response = await ai.models.embedContent({
+    model: EMBED_MODEL,
+    contents: text,
+    config: {
+      taskType: "RETRIEVAL_QUERY",
+      outputDimensionality: 768,
+    },
+  });
+
+  const rawValues = response.embeddings?.[0]?.values;
+  if (!Array.isArray(rawValues) || rawValues.length !== 768) {
+    throw new Error(`Expected 768-dim query embedding, got ${rawValues?.length}`);
+  }
+  return normalizeVector(rawValues);
+}
+
+async function retrieveTopChunks(queryVector: number[], limit = 4): Promise<RuleChunkRow[]> {
+  const vectorLiteral = `[${queryVector.join(",")}]`;
+  const res = await pool.query<RuleChunkRow>(
+      `SELECT event_slug, source_file, doc_title, section, content
+       FROM rule_chunks
+       ORDER BY embedding <=> $1::vector
+         LIMIT $2`,
+      [vectorLiteral, limit]
+  );
+  return res.rows;
+}
+
+async function routeQuestionModel(question: string): Promise<{
+  selectedModel: string;
+  tier: "normal" | "complex";
+  confidence: number;
+}> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return { selectedModel: LITE_MODEL, tier: "normal", confidence: 0 };
+  }
+
+  try {
+    const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/decisions?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: DECISION_MODEL,
+            input: question,
+            questions: {
+              complexity: {
+                type: "choice",
+                instructions:
+                    "Classify the symposium participant's question as normal or complex to route it to the right LLM.",
+                criteria: {
+                  normal:
+                      "Direct, single-event rule lookup, schedule check, team size, eligibility, or basic registration question.",
+                  complex:
+                      "Multi-event comparison, edge-case disqualification scenario, conflicting constraints, or multi-step reasoning across rules.",
+                },
+              },
+            },
+          }),
+        }
+    );
+
+    if (!res.ok) {
+      throw new Error(`Decisions API (${res.status}): ${await res.text()}`);
+    }
+
+    const decision = await res.json();
+    const answer = decision?.answers?.complexity;
+
+    if (answer?.choice === "complex") {
+      return {
+        selectedModel: FLASH_MODEL,
+        tier: "complex",
+        confidence: Number(answer.confidence ?? 0),
+      };
+    }
+
+    return {
+      selectedModel: LITE_MODEL,
+      tier: "normal",
+      confidence: Number(answer?.confidence ?? 0),
+    };
+  } catch (err) {
+    console.warn("[Router] gemini-decision-1 fallback to lite:", err);
+    return { selectedModel: LITE_MODEL, tier: "normal", confidence: 0 };
+  }
+}
+
+export async function processChatStream({
+                                          messages,
+                                        }: {
+  messages: ChatMessageInput[];
+  userId: string;
+}): Promise<Response> {
+  const question = getLatestUserQuestion(messages);
+  const queryVector = await embedQuery(question);
+  const chunks = await retrieveTopChunks(queryVector, 4);
+  const route = await routeQuestionModel(question);
+
+  console.log(
+      `[Chat Router] tier=${route.tier} confidence=${route.confidence.toFixed(2)} model=${route.selectedModel}`
+  );
+
+  const contextBlock = chunks
+      .map(
+          (c, i) =>
+              `[Source ${i + 1}] ${c.doc_title} (${c.event_slug}) - ${c.section}\n${c.content}`
+      )
+      .join("\n\n---\n\n");
+
+  const systemInstruction =
+      "You are the official Shackles Symposium support assistant. " +
+      "Maintain a polite, clear, and neutral tone—do not use cartoon catchphrases, roleplay voices, or exaggerated exclamations. " +
+      "Answer participant questions strictly using the provided rule chunks. " +
+      "Write responses in clean, natural plain text without Markdown syntax (never output **, *, #, _, or backticks). " +
+      "Present lists cleanly using simple plain-text labels or numbered lines without raw symbols or unnecessary parenthetical counts. " +
+      "If a detail is not in the retrieved chunks, clearly state that you do not have that information in the event rules.";
+
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        const responseStream = await ai.models.generateContentStream({
+          model: route.selectedModel,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `Retrieved Event Rules:\n${contextBlock}\n\nParticipant Question: ${question}`,
+                },
+              ],
+            },
+          ],
+          config: {
+            systemInstruction,
+            temperature: 0.2,
+          },
+        });
+
+        for await (const chunk of responseStream) {
+          if (chunk.text) {
+            controller.enqueue(encoder.encode(chunk.text));
+          }
+        }
+
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      "X-Routed-Tier": route.tier,
+      "X-Routed-Model": route.selectedModel,
+    },
+  });
 }

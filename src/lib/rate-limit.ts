@@ -1,163 +1,68 @@
-/**
- * Rate limiting implementation with in-memory fallback and Valkey/Redis support
- * For production, ensure UPSTASH_REDIS_REST_URL is set for distributed rate limiting
- */
-
-import { Ratelimit } from "@upstash/ratelimit";
-import { Redis } from "@upstash/redis";
-
-// Simple in-memory implementation for local development
-class InMemoryRateLimiter {
-  private store: Map<string, { count: number; resetTime: number }> = new Map();
-  private windowMs: number;
-  private maxRequests: number;
-
-  constructor(windowMs: number, maxRequests: number) {
-    this.windowMs = windowMs;
-    this.maxRequests = maxRequests;
-  }
-
-  async limit(key: string): Promise<{ success: boolean; remaining: number; resetTime: number }> {
-    const now = Date.now();
-    const entry = this.store.get(key);
-
-    if (!entry || now > entry.resetTime) {
-      // New window or expired entry
-      const resetTime = now + this.windowMs;
-      this.store.set(key, { count: 1, resetTime });
-      return {
-        success: true,
-        remaining: this.maxRequests - 1,
-        resetTime,
-      };
-    }
-
-    // Existing window
-    const remaining = this.maxRequests - entry.count - 1;
-    if (entry.count >= this.maxRequests) {
-      return {
-        success: false,
-        remaining: 0,
-        resetTime: entry.resetTime,
-      };
-    }
-
-    entry.count++;
-    return {
-      success: true,
-      remaining,
-      resetTime: entry.resetTime,
-    };
-  }
+export interface RateLimitConfig {
+  maxRequests: number;
+  windowMs: number;
+  keyPrefix?: string;
 }
 
-/**
- * Factory function to create a rate limiter
- * Uses Upstash Redis (Valkey-compatible) in production if configured, otherwise in-memory
- */
-export function createRateLimiter(
-  config: {
-    windowMs: number; // Time window in milliseconds
-    maxRequests: number; // Max requests per window
-    keyPrefix?: string; // Key prefix for Valkey/Redis
-    redisCacheKey?: string; // Cache key (optional, for distributed rate limiting)
+export interface RateLimitResult {
+  success: boolean;
+  limit: number;
+  remaining: number;
+  reset: number;
+}
+
+export const rateLimitPresets = {
+  chat: { maxRequests: 50, windowMs: 24 * 60 * 60 * 1000 }, // 50 per day
+  api: { maxRequests: 60, windowMs: 60 * 1000 },             // 60 per minute
+  auth: { maxRequests: 10, windowMs: 15 * 60 * 1000 },       // 10 per 15 minutes
+};
+
+const store = new Map<string, { count: number; reset: number }>();
+
+export function getClientIdentifier(req: Request): string {
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    return forwarded.split(",")[0].trim();
   }
-) {
-  const { windowMs, maxRequests, keyPrefix = "ratelimit", redisCacheKey } = config;
+  return req.headers.get("x-real-ip") || "127.0.0.1";
+}
 
-  // Try to use Valkey/Redis if configured
-  if (
-    process.env.UPSTASH_REDIS_REST_URL &&
-    process.env.UPSTASH_REDIS_REST_TOKEN
-  ) {
-    try {
-      const redis = new Redis({
-        url: process.env.UPSTASH_REDIS_REST_URL,
-        token: process.env.UPSTASH_REDIS_REST_TOKEN,
-      });
-
-      return new Ratelimit({
-        redis,
-        limiter: Ratelimit.slidingWindow(maxRequests, `${windowMs}ms`),
-        prefix: keyPrefix,
-        analytics: true,
-      });
-    } catch (error) {
-      console.warn("[Rate Limit] Failed to initialize Valkey/Redis, falling back to in-memory:", error);
-    }
-  }
-
-  // Fallback to in-memory implementation
-  const inMemory = new InMemoryRateLimiter(windowMs, maxRequests);
+export function createRateLimiter(config: RateLimitConfig) {
+  const { maxRequests, windowMs, keyPrefix = "rl" } = config;
 
   return {
-    limit: async (key: string) => {
-      const result = await inMemory.limit(key);
+    async limit(identifier: string): Promise<RateLimitResult> {
+      const now = Date.now();
+      const key = `${keyPrefix}:${identifier}`;
+      const existing = store.get(key);
+
+      if (!existing || now > existing.reset) {
+        const reset = now + windowMs;
+        store.set(key, { count: 1, reset });
+        return {
+          success: true,
+          limit: maxRequests,
+          remaining: maxRequests - 1,
+          reset,
+        };
+      }
+
+      if (existing.count >= maxRequests) {
+        return {
+          success: false,
+          limit: maxRequests,
+          remaining: 0,
+          reset: existing.reset,
+        };
+      }
+
+      existing.count += 1;
       return {
-        success: result.success,
-        remaining: result.remaining,
-        reset: result.resetTime,
+        success: true,
+        limit: maxRequests,
+        remaining: maxRequests - existing.count,
+        reset: existing.reset,
       };
     },
   };
 }
-
-/**
- * Extract client identifier for rate limiting
- * Tries multiple methods to identify client
- */
-export function getClientIdentifier(request: Request): string {
-  // Use trusted header proxies before falling back to X-Forwarded-For
-  const cfConnectingIp = request.headers.get("cf-connecting-ip");
-  if (cfConnectingIp) return cfConnectingIp;
-
-  const realIp = request.headers.get("x-real-ip");
-  if (realIp) return realIp;
-
-  const forwardedFor = request.headers.get("x-forwarded-for");
-  if (forwardedFor) return forwardedFor.split(",")[0].trim();
-
-  // Fallback (unlikely in production)
-  return "127.0.0.1";
-}
-
-/**
- * Preset rate limit configurations for different use cases
- */
-export const rateLimitPresets = {
-  // Auth endpoints: strict limits
-  auth: {
-    windowMs: 60 * 60 * 1000, // 1 hour
-    maxRequests: 10, // 10 attempts per hour
-  },
-
-  // Chat/AI endpoints: moderate limits
-  chat: {
-    windowMs: 24 * 60 * 60 * 1000, // 24 hours
-    maxRequests: 50, // 50 messages per day
-  },
-
-  // File uploads: moderate limits
-  upload: {
-    windowMs: 60 * 60 * 1000, // 1 hour
-    maxRequests: 5, // 5 uploads per hour
-  },
-
-  // Public registration: strict limits
-  registration: {
-    windowMs: 60 * 60 * 1000, // 1 hour
-    maxRequests: 10, // 10 registrations per hour
-  },
-
-  // Offline sync: moderate limits per device
-  offlineSync: {
-    windowMs: 60 * 60 * 1000, // 1 hour
-    maxRequests: 20, // 20 sync operations per hour
-  },
-
-  // Admin CSV imports: very strict limits
-  adminImport: {
-    windowMs: 60 * 60 * 1000, // 1 hour
-    maxRequests: 2, // 2 imports per hour
-  },
-};

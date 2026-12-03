@@ -76,7 +76,7 @@ export function EventsTable({ events, selectedYear, q, showArchived }: EventsTab
               return (
                 <tr key={event.id} className="hover:bg-gray-50 align-top">
                   <td className="px-4 py-3 font-semibold text-gray-900">{event.name}</td>
-                  <td className="px-4 py-3 text-xs font-bold text-gray-500 uppercase">{event.category || "EVENT"}</td>
+                  <td className="px-4 py-3 text-xs font-bold text-gray-500 uppercase">{event.category || (event.type === "WORKSHOP" ? "WORKSHOP" : "EVENT")}</td>
                   <td className="px-4 py-3 text-gray-700">{event.type || "--"}</td>
                   <td className="px-4 py-3 text-gray-700">{event.participationMode}</td>
                   <td className="px-4 py-3 text-gray-700">{event.dayLabel || "--"}</td>

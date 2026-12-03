@@ -1,6 +1,6 @@
 import { Suspense } from "react";
-import { prisma } from "@/lib/prisma";
 import { getActiveYear } from "@/lib/edition";
+import { getCachedPublicWorkshops } from "@/lib/cached-queries";
 import EventCategoryPage from "@/components/features/EventCategoryPage";
 
 export default async function WorkshopsPage({
@@ -10,38 +10,7 @@ export default async function WorkshopsPage({
 }) {
   const activeYear = getActiveYear();
   const resolvedParams = (await searchParams) ?? {};
-
-  const events = await prisma.event.findMany({
-    where: {
-      year: activeYear,
-      category: "WORKSHOP",
-      isActive: true,
-      isArchived: false,
-    },
-    orderBy: [{ date: "asc" }, { name: "asc" }],
-    select: {
-      id: true,
-      name: true,
-      description: true,
-      rulesUrl: true,
-      date: true,
-      endDate: true,
-      participationMode: true,
-      teamMinSize: true,
-      teamMaxSize: true,
-      trainerName: true,
-      coordinatorName: true,
-      coordinatorPhone: true,
-      contactName: true,
-      contactPhone: true,
-    },
-  });
-
-  const serializedEvents = events.map((e) => ({
-    ...e,
-    date: e.date?.toISOString() ?? null,
-    endDate: e.endDate?.toISOString() ?? null,
-  }));
+  const serializedEvents = await getCachedPublicWorkshops(activeYear);
 
   return (
     <Suspense fallback={<div className="p-8 text-center text-gray-500">Loading Workshops...</div>}>

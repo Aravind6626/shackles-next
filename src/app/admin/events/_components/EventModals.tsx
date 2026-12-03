@@ -100,7 +100,7 @@ export function EventModals({
                   Category
                   <select
                     name="category"
-                    defaultValue={editingEvent.category || "EVENT"}
+                    defaultValue={editingEvent.category || (editingEvent.type === "WORKSHOP" ? "WORKSHOP" : "EVENT")}
                     className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-gray-900"
                   >
                     {CATEGORY_OPTIONS.map((option) => (

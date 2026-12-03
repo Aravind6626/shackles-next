@@ -5,6 +5,7 @@ import { getSession } from "@/lib/session";
 import { csvHeaderMap, parseCsv, readCsvField } from "@/lib/csv";
 import { logAdminAudit } from "@/lib/admin-audit";
 import { getActiveYear } from "@/lib/edition";
+import { revalidatePublicEvents } from "@/lib/cached-queries";
 import { createRateLimiter } from "@/lib/rate-limit";
 import { EventParticipationMode, type Prisma } from "@prisma/client";
 
@@ -522,14 +523,9 @@ export async function POST(request: Request) {
 
   if (!dryRun) {
     revalidatePath("/admin/event-registrations");
-    revalidatePath("/admin/events");
     revalidatePath("/admin/adminDashboard");
     revalidatePath("/userDashboard");
-    revalidatePath("/events");
-    revalidatePath("/events/technical");
-    revalidatePath("/events/non-technical");
-    revalidatePath("/events/special");
-    revalidatePath("/workshops");
+    revalidatePublicEvents();
   }
 
   await logAdminAudit({

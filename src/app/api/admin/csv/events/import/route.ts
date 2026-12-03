@@ -1,11 +1,11 @@
-import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { csvHeaderMap, parseCsv, readCsvField } from "@/lib/csv";
 import { logAdminAudit } from "@/lib/admin-audit";
 import { getActiveYear } from "@/lib/edition";
+import { revalidatePublicEvents } from "@/lib/cached-queries";
 import { createRateLimiter } from "@/lib/rate-limit";
-import { EventParticipationMode, type Prisma } from "@prisma/client";
+import { EventCategory, EventParticipationMode, type Prisma } from "@prisma/client";
 
 const eventsImportRateLimiter = createRateLimiter({
   windowMs: 60 * 60 * 1000,
@@ -129,6 +129,18 @@ function parseParticipationMode(value: string, errors: string[]) {
   return EventParticipationMode.INDIVIDUAL;
 }
 
+function parseCategory(value: string, type: string | null, errors: string[]): EventCategory {
+  const normalized = value.trim().toUpperCase();
+  if (!normalized) {
+    return type === "WORKSHOP" ? EventCategory.WORKSHOP : EventCategory.EVENT;
+  }
+  if (normalized === "EVENT") return EventCategory.EVENT;
+  if (normalized === "WORKSHOP") return EventCategory.WORKSHOP;
+
+  errors.push("category must be EVENT or WORKSHOP.");
+  return EventCategory.EVENT;
+}
+
 function readPositiveInt(
   row: string[],
   headerMap: Map<string, number>,
@@ -146,6 +158,11 @@ function buildEventData(
   errors: string[]
 ) {
   const type = readFirstCsvField(row, headerMap, ["type", "eventType"]).toUpperCase() || null;
+  const category = parseCategory(
+    readFirstCsvField(row, headerMap, ["category", "eventCategory"]),
+    type,
+    errors
+  );
   const dayLabel = readFirstCsvField(row, headerMap, ["dayLabel", "eventDay", "day"]).toUpperCase() || null;
   const dateRaw = readFirstCsvField(row, headerMap, ["date", "eventDate", "startDate", "eventStartDate", "eventDateTime", "startDateTime"]);
   const timeRaw = readFirstCsvField(row, headerMap, ["time", "eventTime", "startTime", "eventStartTime"]);
@@ -227,6 +244,7 @@ function buildEventData(
     name: "",
     year,
     type,
+    category,
     dayLabel,
     ...(hasDateInput ? { date } : {}),
     ...(hasEndDateInput ? { endDate } : {}),
@@ -329,12 +347,7 @@ export async function POST(request: Request) {
   }
 
   if (!dryRun) {
-    revalidatePath("/admin/events");
-    revalidatePath("/events");
-    revalidatePath("/events/technical");
-    revalidatePath("/events/non-technical");
-    revalidatePath("/events/special");
-    revalidatePath("/workshops");
+    revalidatePublicEvents();
   }
 
   await logAdminAudit({

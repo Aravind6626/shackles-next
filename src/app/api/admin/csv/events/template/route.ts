@@ -20,6 +20,7 @@ export async function GET() {
     stringifyCsvRow([
       "name",
       "type",
+      "category",
       "dayLabel",
       "date",
       "time",
@@ -43,6 +44,7 @@ export async function GET() {
     stringifyCsvRow([
       "Sample Event",
       "TECHNICAL",
+      "EVENT",
       "DAY1",
       "2026-03-25",
       "09:00",

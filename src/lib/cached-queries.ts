@@ -1,5 +1,98 @@
-import { unstable_cache } from 'next/cache';
+import { revalidatePath, revalidateTag, unstable_cache } from 'next/cache';
 import { prisma } from '@/lib/prisma';
+import type { Prisma } from '@prisma/client';
+
+export type PublicEventType = 'TECHNICAL' | 'NON-TECHNICAL' | 'SPECIAL';
+
+const PUBLIC_EVENT_SELECT = {
+  id: true,
+  name: true,
+  description: true,
+  rulesUrl: true,
+  date: true,
+  endDate: true,
+  participationMode: true,
+  teamMinSize: true,
+  teamMaxSize: true,
+  trainerName: true,
+  coordinatorName: true,
+  coordinatorPhone: true,
+  contactName: true,
+  contactPhone: true,
+} satisfies Prisma.EventSelect;
+
+function serializePublicEvents(
+  events: Array<Prisma.EventGetPayload<{ select: typeof PUBLIC_EVENT_SELECT }>>
+) {
+  return events.map((event) => ({
+    ...event,
+    date: event.date?.toISOString() ?? null,
+    endDate: event.endDate?.toISOString() ?? null,
+  }));
+}
+
+/**
+ * Cached public events query per active year and type (TECHNICAL, NON-TECHNICAL, SPECIAL).
+ * Accepts uncategorized rows (category: null) so legacy/CSV records remain visible.
+ */
+export const getCachedPublicEventsByType = unstable_cache(
+  async (year: number, eventType: PublicEventType) => {
+    const events = await prisma.event.findMany({
+      where: {
+        year,
+        type: eventType,
+        OR: [{ category: 'EVENT' }, { category: null }],
+        isActive: true,
+        isTemplate: false,
+        isArchived: false,
+        ...(eventType === 'SPECIAL' ? { name: { not: 'KIT DISTRIBUTION' } } : {}),
+      },
+      orderBy: [{ date: 'asc' }, { name: 'asc' }],
+      select: PUBLIC_EVENT_SELECT,
+    });
+
+    return serializePublicEvents(events);
+  },
+  ['public-events-by-type'],
+  { revalidate: 3600, tags: ['events'] }
+);
+
+/**
+ * Cached public workshops query per active year.
+ * Excludes template rows and supports rows tagged via category=WORKSHOP or legacy type=WORKSHOP.
+ */
+export const getCachedPublicWorkshops = unstable_cache(
+  async (year: number) => {
+    const workshops = await prisma.event.findMany({
+      where: {
+        year,
+        OR: [{ category: 'WORKSHOP' }, { category: null, type: 'WORKSHOP' }],
+        isActive: true,
+        isTemplate: false,
+        isArchived: false,
+      },
+      orderBy: [{ date: 'asc' }, { name: 'asc' }],
+      select: PUBLIC_EVENT_SELECT,
+    });
+
+    return serializePublicEvents(workshops);
+  },
+  ['public-workshops'],
+  { revalidate: 3600, tags: ['events'] }
+);
+
+/**
+ * Revalidates all public event/workshop pages and immediately expires the shared events cache tag.
+ */
+export function revalidatePublicEvents() {
+  revalidateTag('events', { expire: 0 });
+  revalidatePath('/admin/events');
+  revalidatePath('/events');
+  revalidatePath('/events/technical');
+  revalidatePath('/events/non-technical');
+  revalidatePath('/events/special');
+  revalidatePath('/workshops');
+}
 
 /**
  * Cached dashboard statistics — revalidates every 30 seconds.

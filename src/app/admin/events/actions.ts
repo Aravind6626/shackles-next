@@ -7,6 +7,7 @@ import { getSession } from "@/lib/session";
 import { EventParticipationMode } from "@prisma/client";
 import { logAdminAudit } from "@/lib/admin-audit";
 import { getActiveYear } from "@/lib/edition";
+import { revalidatePublicEvents } from "@/lib/cached-queries";
 import { archiveEventById, restoreEventById } from "@/server/services/event-archive.service";
 import { normalizeIndianPhone } from "@/lib/validation/phone";
 
@@ -55,12 +56,7 @@ export async function assertAdmin() {
 }
 
 function revalidateEventPaths() {
-  revalidatePath("/admin/events");
-  revalidatePath("/events");
-  revalidatePath("/events/technical");
-  revalidatePath("/events/non-technical");
-  revalidatePath("/events/special");
-  revalidatePath("/workshops");
+  revalidatePublicEvents();
 }
 
 export async function archiveEventAction(formData: FormData) {
