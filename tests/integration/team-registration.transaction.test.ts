@@ -44,8 +44,8 @@ async function createVerifiedUser(runTag: string, index: number) {
 describe("integration: team registration transaction behavior", () => {
   it("keeps final state correct under concurrent lock attempts", async () => {
     const runTag = tag("phase4-int");
-    const eventName = `EVENT${Date.now()}`;
-    const teamName = `TEAM${Math.floor(Math.random() * 100000)}`;
+    const eventName = `TX-EVENT-${runTag}`;
+    const teamName = `TX-TEAM-${runTag}`;
 
     try {
       const event = await prisma.event.create({
@@ -70,31 +70,31 @@ describe("integration: team registration transaction behavior", () => {
       ]);
 
       const shacklesIds = users
-        .map((u) => u.shacklesId)
-        .filter((value): value is string => Boolean(value));
+          .map((u) => u.shacklesId)
+          .filter((value): value is string => Boolean(value));
 
       const [a, b] = await Promise.allSettled([
         runSerializableTransaction(prisma, (tx) =>
-          bulkRegisterAndLockTeamByShacklesIds({
-            db: tx,
-            eventName,
-            teamName,
-            shacklesIds,
-            leaderShacklesId: shacklesIds[0],
-            stationId: "phase4-int-a",
-            operationId: `phase4-int-op-a-${runTag}`,
-          })
+            bulkRegisterAndLockTeamByShacklesIds({
+              db: tx,
+              eventName,
+              teamName,
+              shacklesIds,
+              leaderShacklesId: shacklesIds[0],
+              stationId: "phase4-int-a",
+              operationId: `phase4-int-op-a-${runTag}`,
+            })
         ),
         runSerializableTransaction(prisma, (tx) =>
-          bulkRegisterAndLockTeamByShacklesIds({
-            db: tx,
-            eventName,
-            teamName,
-            shacklesIds,
-            leaderShacklesId: shacklesIds[0],
-            stationId: "phase4-int-b",
-            operationId: `phase4-int-op-b-${runTag}`,
-          })
+            bulkRegisterAndLockTeamByShacklesIds({
+              db: tx,
+              eventName,
+              teamName,
+              shacklesIds,
+              leaderShacklesId: shacklesIds[0],
+              stationId: "phase4-int-b",
+              operationId: `phase4-int-op-b-${runTag}`,
+            })
         ),
       ]);
 
@@ -124,18 +124,18 @@ describe("integration: team registration transaction behavior", () => {
       expect(team?.status).toBe("LOCKED");
       expect(team?.memberCount).toBe(shacklesIds.length);
     } finally {
-      try { await prisma.eventRegistration.deleteMany({ where: { OR: [{ stationId: "phase4-int-a" }, { stationId: "phase4-int-b" }] } }); } catch (_e) {}
-      try { await prisma.team.deleteMany({ where: { name: { startsWith: "TEAM" } } }); } catch (_e) {}
-      try { await prisma.event.deleteMany({ where: { name: { startsWith: "EVENT" } } }); } catch (_e) {}
-      try { await prisma.payment.deleteMany({ where: { transactionId: { startsWith: "int-tx-phase4-int-" } } }); } catch (_e) {}
-      try { await prisma.user.deleteMany({ where: { email: { startsWith: "int.phase4-int-" } } }); } catch (_e) {}
+      try { await prisma.eventRegistration.deleteMany({ where: { event: { name: eventName } } }); } catch (_e) {}
+      try { await prisma.team.deleteMany({ where: { event: { name: eventName } } }); } catch (_e) {}
+      try { await prisma.event.deleteMany({ where: { name: eventName } }); } catch (_e) {}
+      try { await prisma.payment.deleteMany({ where: { transactionId: { startsWith: `int-tx-${runTag}-` } } }); } catch (_e) {}
+      try { await prisma.user.deleteMany({ where: { email: { startsWith: `int.${runTag}-` } } }); } catch (_e) {}
     }
   }, 90000);
 
   it("registers team in draft mode without auto-attendance", async () => {
     const runTag = tag("phase4-draft");
-    const eventName = `EDRAFT${Date.now()}`;
-    const teamName = `TDRAFT${Math.floor(Math.random() * 100000)}`;
+    const eventName = `EDRAFT-${runTag}`;
+    const teamName = `TDRAFT-${runTag}`;
 
     try {
       const event = await prisma.event.create({
@@ -159,21 +159,21 @@ describe("integration: team registration transaction behavior", () => {
       ]);
 
       const shacklesIds = users
-        .map((u) => u.shacklesId)
-        .filter((value): value is string => Boolean(value));
+          .map((u) => u.shacklesId)
+          .filter((value): value is string => Boolean(value));
 
       const result = await runSerializableTransaction(prisma, (tx) =>
-        bulkRegisterTeamByShacklesIds({
-          db: tx,
-          eventName,
-          teamName,
-          shacklesIds,
-          leaderShacklesId: shacklesIds[0],
-          stationId: "phase4-draft",
-          operationId: `phase4-draft-op-${runTag}`,
-          lockTeam: false,
-          markAttended: false,
-        })
+          bulkRegisterTeamByShacklesIds({
+            db: tx,
+            eventName,
+            teamName,
+            shacklesIds,
+            leaderShacklesId: shacklesIds[0],
+            stationId: "phase4-draft",
+            operationId: `phase4-draft-op-${runTag}`,
+            lockTeam: false,
+            markAttended: false,
+          })
       );
 
       expect(result.success).toBe(true);
@@ -198,18 +198,18 @@ describe("integration: team registration transaction behavior", () => {
       expect(team?.status).toBe("OPEN");
       expect(team?.memberCount).toBe(shacklesIds.length);
     } finally {
-      try { await prisma.eventRegistration.deleteMany({ where: { stationId: "phase4-draft" } }); } catch (_e) {}
-      try { await prisma.team.deleteMany({ where: { name: { startsWith: "TDRAFT" } } }); } catch (_e) {}
-      try { await prisma.event.deleteMany({ where: { name: { startsWith: "EDRAFT" } } }); } catch (_e) {}
-      try { await prisma.payment.deleteMany({ where: { transactionId: { startsWith: "int-tx-phase4-draft-" } } }); } catch (_e) {}
-      try { await prisma.user.deleteMany({ where: { email: { startsWith: "int.phase4-draft-" } } }); } catch (_e) {}
+      try { await prisma.eventRegistration.deleteMany({ where: { event: { name: eventName } } }); } catch (_e) {}
+      try { await prisma.team.deleteMany({ where: { event: { name: eventName } } }); } catch (_e) {}
+      try { await prisma.event.deleteMany({ where: { name: eventName } }); } catch (_e) {}
+      try { await prisma.payment.deleteMany({ where: { transactionId: { startsWith: `int-tx-${runTag}-` } } }); } catch (_e) {}
+      try { await prisma.user.deleteMany({ where: { email: { startsWith: `int.${runTag}-` } } }); } catch (_e) {}
     }
   }, 30000);
 
   it("fails atomically when a Shackles ID is unknown", async () => {
     const runTag = tag("phase4-unknown");
-    const eventName = `EUNK${Date.now()}`;
-    const teamName = `TUNK${Math.floor(Math.random() * 100000)}`;
+    const eventName = `EUNK-${runTag}`;
+    const teamName = `TUNK-${runTag}`;
 
     try {
       const event = await prisma.event.create({
@@ -231,17 +231,17 @@ describe("integration: team registration transaction behavior", () => {
       const validId = user.shacklesId as string;
 
       const result = await runSerializableTransaction(prisma, (tx) =>
-        bulkRegisterTeamByShacklesIds({
-          db: tx,
-          eventName,
-          teamName,
-          shacklesIds: [validId, "UNKNOWN999"],
-          leaderShacklesId: validId,
-          stationId: "phase4-unknown",
-          operationId: `phase4-unknown-op-${runTag}`,
-          lockTeam: false,
-          markAttended: false,
-        })
+          bulkRegisterTeamByShacklesIds({
+            db: tx,
+            eventName,
+            teamName,
+            shacklesIds: [validId, "UNKNOWN999"],
+            leaderShacklesId: validId,
+            stationId: `phase4-unknown-${runTag}`,
+            operationId: `phase4-unknown-op-${runTag}`,
+            lockTeam: false,
+            markAttended: false,
+          })
       );
 
       expect(result.success).toBe(false);
@@ -255,18 +255,18 @@ describe("integration: team registration transaction behavior", () => {
       const teams = await prisma.team.findMany({ where: { eventId: event.id } });
       expect(teams).toHaveLength(0);
     } finally {
-      try { await prisma.eventRegistration.deleteMany({ where: { stationId: "phase4-unknown" } }); } catch (_e) {}
-      try { await prisma.team.deleteMany({ where: { name: { startsWith: "TUNK" } } }); } catch (_e) {}
-      try { await prisma.event.deleteMany({ where: { name: { startsWith: "EUNK" } } }); } catch (_e) {}
-      try { await prisma.payment.deleteMany({ where: { transactionId: { startsWith: "int-tx-phase4-unknown-" } } }); } catch (_e) {}
-      try { await prisma.user.deleteMany({ where: { email: { startsWith: "int.phase4-unknown-" } } }); } catch (_e) {}
+      try { await prisma.eventRegistration.deleteMany({ where: { event: { name: eventName } } }); } catch (_e) {}
+      try { await prisma.team.deleteMany({ where: { event: { name: eventName } } }); } catch (_e) {}
+      try { await prisma.event.deleteMany({ where: { name: eventName } }); } catch (_e) {}
+      try { await prisma.payment.deleteMany({ where: { transactionId: { startsWith: `int-tx-${runTag}-` } } }); } catch (_e) {}
+      try { await prisma.user.deleteMany({ where: { email: { startsWith: `int.${runTag}-` } } }); } catch (_e) {}
     }
   }, 30000);
 
   it("enforces team minimum size when lock is requested", async () => {
     const runTag = tag("phase4-min-lock");
-    const eventName = `EMIN${Date.now()}`;
-    const teamName = `TMIN${Math.floor(Math.random() * 100000)}`;
+    const eventName = `EMIN-${runTag}`;
+    const teamName = `TMIN-${runTag}`;
 
     try {
       const event = await prisma.event.create({
@@ -291,17 +291,17 @@ describe("integration: team registration transaction behavior", () => {
       const shacklesIds = users.map((u) => u.shacklesId as string);
 
       const result = await runSerializableTransaction(prisma, (tx) =>
-        bulkRegisterTeamByShacklesIds({
-          db: tx,
-          eventName,
-          teamName,
-          shacklesIds,
-          leaderShacklesId: shacklesIds[0],
-          stationId: "phase4-min-lock",
-          operationId: `phase4-min-lock-op-${runTag}`,
-          lockTeam: true,
-          markAttended: false,
-        })
+          bulkRegisterTeamByShacklesIds({
+            db: tx,
+            eventName,
+            teamName,
+            shacklesIds,
+            leaderShacklesId: shacklesIds[0],
+            stationId: `phase4-min-lock-${runTag}`,
+            operationId: `phase4-min-lock-op-${runTag}`,
+            lockTeam: true,
+            markAttended: false,
+          })
       );
 
       expect(result.success).toBe(false);
@@ -320,11 +320,11 @@ describe("integration: team registration transaction behavior", () => {
 
       expect(team?.status).toBe("OPEN");
     } finally {
-      try { await prisma.eventRegistration.deleteMany({ where: { stationId: "phase4-min-lock" } }); } catch (_e) {}
-      try { await prisma.team.deleteMany({ where: { name: { startsWith: "TMIN" } } }); } catch (_e) {}
-      try { await prisma.event.deleteMany({ where: { name: { startsWith: "EMIN" } } }); } catch (_e) {}
-      try { await prisma.payment.deleteMany({ where: { transactionId: { startsWith: "int-tx-phase4-min-lock-" } } }); } catch (_e) {}
-      try { await prisma.user.deleteMany({ where: { email: { startsWith: "int.phase4-min-lock-" } } }); } catch (_e) {}
+      try { await prisma.eventRegistration.deleteMany({ where: { event: { name: eventName } } }); } catch (_e) {}
+      try { await prisma.team.deleteMany({ where: { event: { name: eventName } } }); } catch (_e) {}
+      try { await prisma.event.deleteMany({ where: { name: eventName } }); } catch (_e) {}
+      try { await prisma.payment.deleteMany({ where: { transactionId: { startsWith: `int-tx-${runTag}-` } } }); } catch (_e) {}
+      try { await prisma.user.deleteMany({ where: { email: { startsWith: `int.${runTag}-` } } }); } catch (_e) {}
     }
   }, 30000);
 });

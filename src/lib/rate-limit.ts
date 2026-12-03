@@ -12,9 +12,11 @@ export interface RateLimitResult {
 }
 
 export const rateLimitPresets = {
-  chat: { maxRequests: 50, windowMs: 24 * 60 * 60 * 1000 }, // 50 per day
-  api: { maxRequests: 60, windowMs: 60 * 1000 },             // 60 per minute
-  auth: { maxRequests: 10, windowMs: 15 * 60 * 1000 },       // 10 per 15 minutes
+  chat: { maxRequests: 50, windowMs: 24 * 60 * 60 * 1000 },         // 50 per day
+  api: { maxRequests: 60, windowMs: 60 * 1000 },                     // 60 per minute
+  auth: { maxRequests: 10, windowMs: 15 * 60 * 1000 },               // 10 per 15 minutes
+  registration: { maxRequests: 10, windowMs: 15 * 60 * 1000 },       // 10 per 15 minutes
+  upload: { maxRequests: 5, windowMs: 60 * 1000 },                   // 5 per minute
 };
 
 const store = new Map<string, { count: number; reset: number }>();
@@ -22,9 +24,12 @@ const store = new Map<string, { count: number; reset: number }>();
 export function getClientIdentifier(req: Request): string {
   const forwarded = req.headers.get("x-forwarded-for");
   if (forwarded) {
-    return forwarded.split(",")[0].trim();
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
   }
-  return req.headers.get("x-real-ip") || "127.0.0.1";
+  const realIp = req.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  return "unknown";
 }
 
 export function createRateLimiter(config: RateLimitConfig) {

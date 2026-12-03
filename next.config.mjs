@@ -1,53 +1,56 @@
 // next.config.mjs
+import { createRequire } from "node:module";
 import withPWAInit from "@ducanh2912/next-pwa";
-import { withSentryConfig } from "@sentry/nextjs";
+
+const require = createRequire(import.meta.url);
+const { withSentryConfig } = require("@sentry/nextjs");
 
 const activePublicDomain = process.env.ACTIVE_PUBLIC_DOMAIN?.trim() || "";
 
 // Normalize ACTIVE_PUBLIC_DOMAIN to a hostname if a full URL is provided
 const activePublicDomainHost = activePublicDomain
-  ? (() => {
-    try {
-      const url = new URL(activePublicDomain);
-      return url.hostname;
-    } catch {
-      // If it's already just a hostname, keep as-is
-      return activePublicDomain;
-    }
-  })()
-  : "";
+    ? (() => {
+      try {
+        const url = new URL(activePublicDomain);
+        return url.hostname;
+      } catch {
+        // If it's already just a hostname, keep as-is
+        return activePublicDomain;
+      }
+    })()
+    : "";
 
 // DO Spaces endpoint host, derived from DO_SPACES_ENDPOINT
 // e.g. DO_SPACES_ENDPOINT=https://shackles-dev.sgp1.digitaloceanspaces.com
 const doSpacesEndpointHost = process.env.DO_SPACES_ENDPOINT
-  ? (() => {
-    try {
-      return new URL(process.env.DO_SPACES_ENDPOINT).hostname;
-    } catch {
-      return "";
-    }
-  })()
-  : "";
+    ? (() => {
+      try {
+        return new URL(process.env.DO_SPACES_ENDPOINT).hostname;
+      } catch {
+        return "";
+      }
+    })()
+    : "";
 
 // Canonical list of remote hosts that we trust for images
 const remoteHosts = Array.from(
-  new Set(
-    [
-      // CDN host (optional, used when DO_SPACES_CDN_BASE_URL is configured)
-      "shackles-dev.sgp1.cdn.digitaloceanspaces.com",
+    new Set(
+        [
+          // CDN host (optional, used when DO_SPACES_CDN_BASE_URL is configured)
+          "shackles-dev.sgp1.cdn.digitaloceanspaces.com",
 
-      // Avatars and external QR images
-      "ui-avatars.com",
-      "api.qrserver.com",
+          // Avatars and external QR images
+          "ui-avatars.com",
+          "api.qrserver.com",
 
-      // App public domain (NEXT_PUBLIC_APP_URL / ACTIVE_PUBLIC_DOMAIN)
-      activePublicDomainHost,
+          // App public domain (NEXT_PUBLIC_APP_URL / ACTIVE_PUBLIC_DOMAIN)
+          activePublicDomainHost,
 
-      // Raw DO Spaces endpoint host derived from DO_SPACES_ENDPOINT
-      // e.g. shackles-dev.sgp1.digitaloceanspaces.com
-      doSpacesEndpointHost,
-    ].filter(Boolean)
-  )
+          // Raw DO Spaces endpoint host derived from DO_SPACES_ENDPOINT
+          // e.g. shackles-dev.sgp1.digitaloceanspaces.com
+          doSpacesEndpointHost,
+        ].filter(Boolean)
+    )
 );
 
 /** @type {import('next').NextConfig} */
@@ -84,13 +87,13 @@ const nextConfig = {
 
   // 4. Dev Server Settings (development only)
   ...(process.env.NODE_ENV === "development"
-    ? {
-      onDemandEntries: {
-        maxInactiveAge: 60 * 1000,
-        pagesBufferLength: 8,
-      },
-    }
-    : {}),
+      ? {
+        onDemandEntries: {
+          maxInactiveAge: 60 * 1000,
+          pagesBufferLength: 8,
+        },
+      }
+      : {}),
 
   // 5. Security Headers
   async headers() {
@@ -100,8 +103,8 @@ const nextConfig = {
     // In dev we allow eval for React Refresh and inline for HMR tooling.
     // In prod we keep it stricter: no eval, but still allow inline for Next's scripts.
     const scriptSrc = isDev
-      ? "'self' 'unsafe-inline' 'unsafe-eval'"
-      : "'self' 'unsafe-inline'";
+        ? "'self' 'unsafe-inline' 'unsafe-eval'"
+        : "'self' 'unsafe-inline'";
 
     const csp = [
       "default-src 'self'",
@@ -160,38 +163,38 @@ const withPWA = withPWAInit({
 const configWithPWA = withPWA(nextConfig);
 
 // 7. Sentry Wrapper
-export default withSentryConfig(configWithPWA, {
-  // For all available options, see:
-  // https://github.com/getsentry/sentry-webpack-plugin#options
+export default typeof withSentryConfig === "function"
+    ? withSentryConfig(configWithPWA, {
+      // For all available options, see:
+      // https://github.com/getsentry/sentry-webpack-plugin#options
 
-  org: process.env.SENTRY_ORG,
-  project: process.env.SENTRY_PROJECT,
+      org: process.env.SENTRY_ORG,
+      project: process.env.SENTRY_PROJECT,
 
-  // Only print logs for uploading source maps in CI
-  silent: !process.env.CI,
+      // Only print logs for uploading source maps in CI
+      silent: !process.env.CI,
 
-  // For all available options, see:
-  // https://docs.sentry.io/platforms/javascript/guides/nextjs/manual-setup/
+      // For all available options, see:
+      // https://docs.sentry.io/platforms/javascript/guides/nextjs/manual-setup/
 
-  // Upload a larger set of source maps for prettier stack traces (increases build time)
-  widenClientFileUpload: true,
+      // Upload a larger set of source maps for prettier stack traces (increases build time)
+      widenClientFileUpload: true,
 
-  // Automatically annotate React components to show their full name in breadcrumbs and session replay
-  reactComponentAnnotation: {
-    enabled: true,
-  },
+      // Automatically annotate React components to show their full name in breadcrumbs and session replay
+      reactComponentAnnotation: {
+        enabled: true,
+      },
 
-  // Route browser requests to Sentry through a Next.js rewrite to circumvent ad-blockers.
-  // This can increase your server load as well as your hosting bill.
-  // Note: Check that the configured route will not match with your Next.js middleware, otherwise reporting of client-
-  // side errors will fail.
-  tunnelRoute: "/monitoring",
+      // Route browser requests to Sentry through a Next.js rewrite to circumvent ad-blockers.
+      // This can increase your server load as well as your hosting bill.
+      // Note: Check that the configured route will not match with your Next.js middleware, otherwise reporting of client-
+      // side errors will fail.
+      tunnelRoute: "/monitoring",
 
-  // Hides source maps from generated client bundles
-  hideSourceMaps: true,
+      // Hides source maps from generated client bundles
+      hideSourceMaps: true,
 
-  // Automatically tree-shake Sentry logger statements to reduce bundle size
-  disableLogger: true,
-
-
-});
+      // Automatically tree-shake Sentry logger statements to reduce bundle size
+      disableLogger: true,
+    })
+    : configWithPWA;

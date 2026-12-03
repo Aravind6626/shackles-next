@@ -51,13 +51,26 @@ export interface TeamServiceResult {
   details?: Record<string, unknown>;
 }
 
+async function acquireEventLock(tx: Prisma.TransactionClient, eventId: string): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`event:${eventId}`}))`;
+  await tx.$executeRaw`SELECT id FROM "Event" WHERE id = ${eventId} FOR UPDATE`;
+}
+
+async function acquireTeamLock(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+    normalizedTeamName: string
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`team:${eventId}:${normalizedTeamName}`}))`;
+}
+
 export function normalizeTeamName(name: string) {
   return name.trim().replace(/\s+/g, " ").toUpperCase();
 }
 
 export function validateTeamName(name: string, normalizedName: string): { isValid: boolean; error?: string; reason?: string } {
   const NAME_REGEX = /^[A-Z0-9 _-]{3,40}$/;
-  
+
   if (!NAME_REGEX.test(normalizedName)) {
     return {
       isValid: false,
@@ -91,17 +104,17 @@ export function normalizeShacklesId(value: string) {
 
 export function parseUniqueShacklesIds(values: string[]) {
   return Array.from(
-    new Set(
-      values
-        .map((value) => normalizeShacklesId(value))
-        .filter((value) => value.length > 0)
-    )
+      new Set(
+          values
+              .map((value) => normalizeShacklesId(value))
+              .filter((value) => value.length > 0)
+      )
   );
 }
 
 export async function generateUniqueTeamCode(
-  tx: DbClient,
-  eventId: string
+    tx: DbClient,
+    eventId: string
 ): Promise<string> {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // No I, O, 1, 0
   let code = "";
@@ -133,7 +146,7 @@ export async function generateUniqueTeamCode(
 // ---------------------------------------------------------------------------
 
 export async function generateUniqueJoinCode(
-  tx: DbClient,
+    tx: DbClient,
 ): Promise<string> {
   for (let attempt = 0; attempt < 10; attempt++) {
     const code = crypto.randomBytes(3).toString("hex").toUpperCase();
@@ -143,7 +156,6 @@ export async function generateUniqueJoinCode(
     });
     if (!existing) return code;
   }
-  // Fallback: still use 6 characters to avoid failing client validation
   return crypto.randomBytes(3).toString("hex").toUpperCase();
 }
 
@@ -165,7 +177,6 @@ export async function createTeam(input: {
     return { success: false, reason: nameCheck.reason!, error: nameCheck.error! };
   }
 
-  // 1. Resolve event and leader
   const event = await input.db.event.findFirst({
     where: {
       name: { equals: normalizeName(input.eventName), mode: "insensitive" },
@@ -189,7 +200,6 @@ export async function createTeam(input: {
 
   if (!leader) return { success: false, reason: "USER_NOT_FOUND", error: "Leader not found." };
 
-  // 2. Eligibility checks
   const payment = leader.payment;
   if (!payment || payment.status !== "VERIFIED" || payment.year !== activeYear || !payment.packageType) {
     return { success: false, reason: "NO_PACKAGE", error: "You must have a verified package for this year." };
@@ -198,19 +208,14 @@ export async function createTeam(input: {
     return { success: false, reason: "PACKAGE_NOT_ALLOWED", error: "Your package doesn't allow registration for this event." };
   }
 
-  // Already registered?
   const existingReg = await input.db.eventRegistration.findUnique({
     where: { userId_eventId: { userId: leader.id, eventId: event.id } },
   });
   if (existingReg) return { success: false, reason: "ALREADY_REGISTERED", error: "You are already registered for this event." };
 
-  // 3. Capacity checks and creation in transaction
   const performCreateTeam = async (tx: Prisma.TransactionClient) => {
-    // Acquire lock to prevent race conditions on team creation
-    await tx.event.update({
-      where: { id: event.id },
-      data: { isActive: true },
-    });
+    await acquireEventLock(tx, event.id);
+    await acquireTeamLock(tx, event.id, normalizedTeam);
 
     const existingTeams = await tx.team.count({ where: { eventId: event.id } });
     if (isMaxTeamsExceeded(event.maxTeams, existingTeams, 1)) {
@@ -239,7 +244,7 @@ export async function createTeam(input: {
               source: RegistrationSource.ONLINE,
               year: activeYear,
               teamName: input.teamName.trim(),
-              teamSize: 1, // Will be updated on lock
+              teamSize: 1,
             },
           },
         },
@@ -272,7 +277,6 @@ export async function joinTeamByCode(input: {
 }): Promise<TeamServiceResult> {
   const activeYear = getActiveYear();
 
-  // 1. Resolve event and team
   const event = await input.db.event.findFirst({
     where: {
       name: { equals: normalizeName(input.eventName), mode: "insensitive" },
@@ -302,7 +306,6 @@ export async function joinTeamByCode(input: {
 
   if (!user) return { success: false, reason: "USER_NOT_FOUND", error: "User not found." };
 
-  // 2. Eligibility checks
   const payment = user.payment;
   if (!payment || payment.status !== "VERIFIED" || payment.year !== activeYear || !payment.packageType) {
     return { success: false, reason: "NO_PACKAGE", error: "You must have a verified package for this year." };
@@ -316,7 +319,6 @@ export async function joinTeamByCode(input: {
   });
   if (existingReg) return { success: false, reason: "ALREADY_REGISTERED", error: "You are already registered for this event." };
 
-  // 3. Capacity checks
   const maxTeamSize = event.teamMaxSize ?? 4;
   if (team.memberCount >= maxTeamSize) {
     return { success: false, reason: "TEAM_FULL", error: "This team is already full." };
@@ -327,8 +329,10 @@ export async function joinTeamByCode(input: {
     return { success: false, reason: "CAPACITY_FULL", error: "Registration is full for this event." };
   }
 
-  // 4. Join team in transaction
   const performJoinTeam = async (tx: Prisma.TransactionClient) => {
+    await acquireEventLock(tx, event.id);
+    await acquireTeamLock(tx, event.id, team.nameNormalized);
+
     await tx.eventRegistration.create({
       data: {
         userId: user.id,
@@ -360,25 +364,17 @@ export async function joinTeamByCode(input: {
 // #3 — Leader locks/finalizes the team
 // ---------------------------------------------------------------------------
 
-/**
- * Finalize a team registration: validate min/max size, set status → LOCKED,
- * clear the join code so stale codes can't be used after finalization.
- * 
- * Uses optimistic locking (updateMany with status filter) to prevent
- * concurrent double-lock races.
- */
 export async function lockTeam(input: {
   db: DbClient;
   teamId: string;
-  /** Must be the team leader or an ADMIN/COORDINATOR user */
   requestingUserId: string;
 }): Promise<
-  TeamServiceResult & {
-    teamName?: string;
-    eventName?: string;
-    memberCount?: number;
-    members?: { userId: string; email: string; name: string; role: TeamMemberRole }[];
-  }
+    TeamServiceResult & {
+  teamName?: string;
+  eventName?: string;
+  memberCount?: number;
+  members?: { userId: string; email: string; name: string; role: TeamMemberRole }[];
+}
 > {
   const team = await input.db.team.findUnique({
     where: { id: input.teamId },
@@ -404,7 +400,6 @@ export async function lockTeam(input: {
 
   if (!team) return { success: false, reason: "TEAM_NOT_FOUND", error: "Team not found." };
 
-  // Authorization: must be the leader or admin
   if (team.leaderUserId !== input.requestingUserId) {
     const requestor = await input.db.user.findUnique({
       where: { id: input.requestingUserId },
@@ -446,13 +441,11 @@ export async function lockTeam(input: {
     };
   }
 
-  // Update teamSize on all registrations to the real count
   await input.db.eventRegistration.updateMany({
     where: { teamId: team.id },
     data: { teamSize: memberCount },
   });
 
-  // Optimistic lock: only update if still OPEN (race-condition guard)
   const res = await input.db.team.updateMany({
     where: { id: team.id, status: TeamStatus.OPEN },
     data: {
@@ -515,8 +508,6 @@ export async function markUserAttendanceOnSpot(input: {
   });
 
   if (!registration) {
-    // If not registered, attempt to perform a quick individual on-spot registration 
-    // IF the event allows individual participation.
     if (event.participationMode === EventParticipationMode.INDIVIDUAL) {
       return await input.db.eventRegistration.create({
         data: {
@@ -546,10 +537,6 @@ export async function markUserAttendanceOnSpot(input: {
       stationId: input.stationId,
     },
   });
-
-  // If part of a team, we might need to update team stats or auto-lock?
-  // Business rule: auto-lock team if all members are present AND team hits min size?
-  // For now, we just mark the individual presence.
 
   return { success: true, message: "Attendance marked successfully." };
 }
@@ -594,7 +581,6 @@ export async function joinExistingTeamOnSpot(input: {
       return { success: false, reason: "TEAM_FULL", error: "Team is already full." };
     }
 
-    // Is user already in this event?
     const existing = await tx.eventRegistration.findUnique({
       where: { userId_eventId: { userId: input.userId, eventId: event.id } },
     });
@@ -621,9 +607,9 @@ export async function joinExistingTeamOnSpot(input: {
     const shouldAutoLock = activeTeam.memberCount + 1 === maxTeamSize;
     await tx.team.update({
       where: { id: activeTeam.id },
-      data: { 
+      data: {
         memberCount: { increment: 1 },
-        ...(shouldAutoLock ? { 
+        ...(shouldAutoLock ? {
           status: TeamStatus.LOCKED,
           lockedAt: new Date(),
           joinCode: null,
@@ -691,7 +677,8 @@ export async function addMemberToTeamEvent(input: {
   }
 
   const performAddMember = async (tx: Prisma.TransactionClient) => {
-    // Check if already registered for this event
+    await acquireEventLock(tx, event.id);
+
     const existingReg = await tx.eventRegistration.findUnique({
       where: { userId_eventId: { userId: user.id, eventId: event.id } },
     });
@@ -699,23 +686,17 @@ export async function addMemberToTeamEvent(input: {
       return { success: false, reason: "ALREADY_REGISTERED", error: "User is already registered for this event." };
     }
 
-    // Capacity check
-    // Acquire lock to prevent race conditions on capacity check
-    await tx.event.update({
-      where: { id: event.id },
-      data: { isActive: true },
-    });
-
     const currentCount = await getEventParticipantCount({ db: tx, eventId: event.id });
     if (isMaxParticipantsExceeded(event.maxParticipants, currentCount, 1)) {
       return { success: false, reason: "CAPACITY_FULL", error: "Event is full." };
     }
 
-    // Find or create team
     const normalizedTeam = normalizeTeamName(input.teamName);
     if (!normalizedTeam) {
       return { success: false, reason: "INVALID_INPUT", error: "Team name is required." };
     }
+
+    await acquireTeamLock(tx, event.id, normalizedTeam);
 
     let team = await tx.team.findUnique({
       where: { eventId_nameNormalized: { eventId: event.id, nameNormalized: normalizedTeam } },
@@ -727,19 +708,33 @@ export async function addMemberToTeamEvent(input: {
         return { success: false, reason: "TEAM_SLOTS_FULL", error: "Team slots are full." };
       }
 
-      team = await tx.team.create({
-        data: {
-          eventId: event.id,
-          name: input.teamName.trim(),
-          nameNormalized: normalizedTeam,
-          teamCode: await generateUniqueTeamCode(tx, event.id),
-          memberCount: 0,
-          status: TeamStatus.OPEN,
-          leaderUserId: user.id,
-          leaderContactPhoneSnapshot: user.phone,
-          leaderContactEmailSnapshot: user.email,
-        },
-      });
+      try {
+        team = await tx.team.create({
+          data: {
+            eventId: event.id,
+            name: input.teamName.trim(),
+            nameNormalized: normalizedTeam,
+            teamCode: await generateUniqueTeamCode(tx, event.id),
+            memberCount: 0,
+            status: TeamStatus.OPEN,
+            leaderUserId: user.id,
+            leaderContactPhoneSnapshot: user.phone,
+            leaderContactEmailSnapshot: user.email,
+          },
+        });
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+          team = await tx.team.findUnique({
+            where: { eventId_nameNormalized: { eventId: event.id, nameNormalized: normalizedTeam } },
+          });
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    if (!team) {
+      return { success: false, reason: "TEAM_EXISTS", error: "A team with this name already exists for this event." };
     }
 
     if (team.status !== TeamStatus.OPEN) {
@@ -751,7 +746,6 @@ export async function addMemberToTeamEvent(input: {
       return { success: false, reason: "TEAM_FULL", error: "Team is already full." };
     }
 
-    // Determine role: first member becomes leader
     const isLeader = team.memberCount === 0;
     const memberRole = isLeader ? TeamMemberRole.LEADER : TeamMemberRole.MEMBER;
 
@@ -830,7 +824,7 @@ export async function bulkRegisterTeamByShacklesIds(input: {
   }
 
   const normalizedIds = parseUniqueShacklesIds(
-    Array.isArray(input.shacklesIds) ? input.shacklesIds : []
+      Array.isArray(input.shacklesIds) ? input.shacklesIds : []
   );
   if (normalizedIds.length === 0) {
     return { success: false, reason: "INVALID_INPUT", error: "Enter at least one Shackles ID." };
@@ -844,7 +838,6 @@ export async function bulkRegisterTeamByShacklesIds(input: {
     return { success: false, reason: "INVALID_LEADER", error: "Leader Shackles ID must be part of entered team IDs." };
   }
 
-  // Resolve all users by shacklesId
   const users = await input.db.user.findMany({
     where: { shacklesId: { in: normalizedIds } },
     include: { payment: true },
@@ -871,7 +864,6 @@ export async function bulkRegisterTeamByShacklesIds(input: {
     return { success: false, reason: "INVALID_LEADER", error: "Selected leader not found." };
   }
 
-  // Resolve event
   const event = await input.db.event.findFirst({
     where: {
       name: { equals: normalizeName(input.eventName), mode: "insensitive" },
@@ -907,7 +899,6 @@ export async function bulkRegisterTeamByShacklesIds(input: {
     };
   }
 
-  // Payment checks
   const unpaidIds = normalizedIds.filter((id) => {
     const user = userByShacklesId.get(id);
     return !user || user.payment?.status !== "VERIFIED" || user.payment?.year !== activeYear;
@@ -921,7 +912,6 @@ export async function bulkRegisterTeamByShacklesIds(input: {
     };
   }
 
-  // Package checks
   for (const id of normalizedIds) {
     const user = userByShacklesId.get(id);
     if (!user) continue;
@@ -938,7 +928,6 @@ export async function bulkRegisterTeamByShacklesIds(input: {
     }
   }
 
-  // Time clash checks (skip for on-spot attended)
   if (!shouldMarkAttended) {
     for (const id of normalizedIds) {
       const user = userByShacklesId.get(id);
@@ -960,9 +949,12 @@ export async function bulkRegisterTeamByShacklesIds(input: {
   }
 
   const performBulkRegister = async (tx: Prisma.TransactionClient) => {
+    await acquireEventLock(tx, event.id);
+    await acquireTeamLock(tx, event.id, normalizedTeam);
+
     const allUserIds = normalizedIds
-      .map((id) => userByShacklesId.get(id)?.id)
-      .filter((id): id is string => Boolean(id));
+        .map((id) => userByShacklesId.get(id)?.id)
+        .filter((id): id is string => Boolean(id));
 
     const alreadyRegistered = await tx.eventRegistration.findMany({
       where: { eventId: event.id, userId: { in: allUserIds } },
@@ -970,8 +962,8 @@ export async function bulkRegisterTeamByShacklesIds(input: {
     });
     if (alreadyRegistered.length > 0) {
       const existingIds = alreadyRegistered
-        .map((r) => r.user.shacklesId)
-        .filter((id): id is string => Boolean(id));
+          .map((r) => r.user.shacklesId)
+          .filter((id): id is string => Boolean(id));
       return {
         success: false,
         reason: "ALREADY_REGISTERED",
@@ -980,18 +972,11 @@ export async function bulkRegisterTeamByShacklesIds(input: {
       };
     }
 
-    // Acquire lock to prevent race conditions on capacity check
-    await tx.event.update({
-      where: { id: event.id },
-      data: { isActive: true },
-    });
-
     const existingParticipantCount = await getEventParticipantCount({ db: tx, eventId: event.id });
     if (isMaxParticipantsExceeded(event.maxParticipants, existingParticipantCount, normalizedIds.length)) {
       return { success: false, reason: "CAPACITY_FULL", error: "Event is full." };
     }
 
-    // Find or create team
     let team = await tx.team.findUnique({
       where: { eventId_nameNormalized: { eventId: event.id, nameNormalized: normalizedTeam } },
     });
@@ -1002,19 +987,33 @@ export async function bulkRegisterTeamByShacklesIds(input: {
         return { success: false, reason: "TEAM_SLOTS_FULL", error: "Team slots are full." };
       }
 
-      team = await tx.team.create({
-        data: {
-          eventId: event.id,
-          name: input.teamName.trim(),
-          nameNormalized: normalizedTeam,
-          teamCode: await generateUniqueTeamCode(tx, event.id),
-          memberCount: 0,
-          status: TeamStatus.OPEN,
-          leaderUserId: leaderUser.id,
-          leaderContactPhoneSnapshot: leaderUser.phone,
-          leaderContactEmailSnapshot: leaderUser.email,
-        },
-      });
+      try {
+        team = await tx.team.create({
+          data: {
+            eventId: event.id,
+            name: input.teamName.trim(),
+            nameNormalized: normalizedTeam,
+            teamCode: await generateUniqueTeamCode(tx, event.id),
+            memberCount: 0,
+            status: TeamStatus.OPEN,
+            leaderUserId: leaderUser.id,
+            leaderContactPhoneSnapshot: leaderUser.phone,
+            leaderContactEmailSnapshot: leaderUser.email,
+          },
+        });
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+          team = await tx.team.findUnique({
+            where: { eventId_nameNormalized: { eventId: event.id, nameNormalized: normalizedTeam } },
+          });
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    if (!team) {
+      return { success: false, reason: "TEAM_EXISTS", error: "A team with this name already exists for this event." };
     }
 
     if (team.status !== TeamStatus.OPEN) {
@@ -1032,7 +1031,6 @@ export async function bulkRegisterTeamByShacklesIds(input: {
       };
     }
 
-    // Move min size check here (before writes)
     if (shouldLockTeam && finalMemberCount < teamMinSize) {
       return {
         success: false,
@@ -1041,7 +1039,6 @@ export async function bulkRegisterTeamByShacklesIds(input: {
       };
     }
 
-    // Register all members
     for (const shacklesId of normalizedIds) {
       const user = userByShacklesId.get(shacklesId);
       if (!user) continue;
@@ -1069,7 +1066,6 @@ export async function bulkRegisterTeamByShacklesIds(input: {
     const mustLock = shouldLockTeam || finalMemberCount === teamMaxSize;
 
     if (mustLock) {
-      // updateMany only accepts scalar fields, not relations
       const res = await tx.team.updateMany({
         where: { id: team.id, status: TeamStatus.OPEN },
         data: {
@@ -1175,7 +1171,6 @@ export async function completeExistingTeamRegistration(input: {
     };
   }
 
-  // Lock it
   await input.db.team.update({
     where: { id: team.id },
     data: {

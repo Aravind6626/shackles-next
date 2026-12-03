@@ -30,11 +30,13 @@ const QR_X = Math.round((CARD_W - QR_SIZE) / 2);       // centred horizontally
 const QR_Y = CARD_H - BOTTOM_MARGIN - QR_SIZE;         // ≈ 641 px from top
 
 const TEMPLATE_PATH = path.join(
-  process.cwd(),
-  "public",
-  "templates",
-  "id-card-template.png"
+    process.cwd(),
+    "public",
+    "templates",
+    "id-card-template.png"
 );
+
+type CompositeOverlay = Parameters<ReturnType<typeof sharp>["composite"]>[0][number];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -73,8 +75,8 @@ async function fetchQrFromSpaces(key: string): Promise<Buffer | null> {
  *  3. Remote URL fallback  — qrImageUrl (external QR generator API, etc.)
  */
 export async function resolveQrBuffer(
-  qrPath?: string | null,
-  qrImageUrl?: string | null
+    qrPath?: string | null,
+    qrImageUrl?: string | null
 ): Promise<Buffer | null> {
   try {
     const provider = getStorageProvider();
@@ -84,16 +86,16 @@ export async function resolveQrBuffer(
         // qrPath may be stored as "/uploads/qr-codes/..." (local style) or as
         // the bare Spaces key "qr-codes/2026/...". Normalise to just the key part.
         const key = qrPath
-          .replace(/^\/+/, "")                     // strip leading slashes
-          .replace(/^uploads\//, "");               // strip "uploads/" prefix if present
+            .replace(/^\/+/, "")                     // strip leading slashes
+            .replace(/^uploads\//, "");               // strip "uploads/" prefix if present
         const buf = await fetchQrFromSpaces(key);
         if (buf) return buf;
       } else {
         // Local — read from public/
         const absPath = path.join(
-          process.cwd(),
-          "public",
-          qrPath.replace(/^\//, "")
+            process.cwd(),
+            "public",
+            qrPath.replace(/^\//, "")
         );
         return await fs.readFile(absPath);
       }
@@ -118,20 +120,20 @@ export async function resolveQrBuffer(
  * @returns           PNG Buffer at CARD_W × CARD_H px
  */
 export async function composeCard(
-  shacklesId: string,
-  qrBuffer: Buffer | null
+    shacklesId: string,
+    qrBuffer: Buffer | null
 ): Promise<Buffer> {
   // Resize template to exact card dimensions
   const templateBuffer = await sharp(TEMPLATE_PATH)
-    .resize(CARD_W, CARD_H, { fit: "fill" })
-    .png()
-    .toBuffer();
+      .resize(CARD_W, CARD_H, { fit: "fill" })
+      .png()
+      .toBuffer();
 
-  const composites: sharp.OverlayOptions[] = [];
+  const composites: CompositeOverlay[] = [];
 
   // ── 1. Shackles ID text (SVG overlay) ──────────────────────────────────────
   const svgText = Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${CARD_W}" height="${CARD_H}">
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${CARD_W}" height="${CARD_H}">
       <text
         x="${CARD_W / 2}"
         y="${TEXT_Y}"
@@ -149,12 +151,12 @@ export async function composeCard(
   // ── 2. QR code — 2.5 × 2.5 cm box, centred horizontally ──────────────────
   if (qrBuffer) {
     const resizedQr = await sharp(qrBuffer)
-      .resize(QR_SIZE, QR_SIZE, {
-        fit: "contain",
-        background: { r: 255, g: 255, b: 255, alpha: 1 },
-      })
-      .png()
-      .toBuffer();
+        .resize(QR_SIZE, QR_SIZE, {
+          fit: "contain",
+          background: { r: 255, g: 255, b: 255, alpha: 1 },
+        })
+        .png()
+        .toBuffer();
     composites.push({ input: resizedQr, top: QR_Y, left: QR_X });
   }
 

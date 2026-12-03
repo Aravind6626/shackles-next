@@ -88,8 +88,10 @@ describe("integration: team bulk registration failure semantics", () => {
 
     const tag = runTag();
     const activeYear = 2035;
+    const previousActiveYear = process.env.ACTIVE_YEAR;
     process.env.ACTIVE_YEAR = String(activeYear);
     const eventName = `BULK-INVALID-LEADER-${tag}`;
+    const teamName = `BF-TEAM-LEADER-${tag}`;
 
     try {
       await createTeamEvent({ name: eventName, year: activeYear });
@@ -100,10 +102,10 @@ describe("integration: team bulk registration failure semantics", () => {
       const result = await bulkRegisterTeamByShacklesIds({
         db: prisma,
         eventName,
-        teamName: `TEAM${Math.floor(Math.random() * 100000)}`,
+        teamName,
         shacklesIds: [userA.shacklesId as string, userB.shacklesId as string],
         leaderShacklesId: "NOT_IN_LIST",
-        stationId: "bulk-fail",
+        stationId: `bulk-fail-${tag}`,
         operationId: `bulk-fail-invalid-leader-${tag}`,
         lockTeam: false,
         markAttended: false,
@@ -114,11 +116,13 @@ describe("integration: team bulk registration failure semantics", () => {
         expect(result.reason).toBe("INVALID_LEADER");
       }
     } finally {
-      await prisma.eventRegistration.deleteMany({ where: { stationId: "bulk-fail" } });
-      await prisma.team.deleteMany({ where: { name: { startsWith: "BULK LEADER TEAM " } } });
-      await prisma.event.deleteMany({ where: { name: { startsWith: "BULK-INVALID-LEADER-" } } });
+      await prisma.eventRegistration.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.team.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.event.deleteMany({ where: { name: eventName } });
       await prisma.payment.deleteMany({ where: { transactionId: { contains: tag } } });
       await prisma.user.deleteMany({ where: { email: { contains: tag } } });
+      if (previousActiveYear !== undefined) process.env.ACTIVE_YEAR = previousActiveYear;
+      else delete process.env.ACTIVE_YEAR;
     }
   }, 30000);
 
@@ -130,8 +134,10 @@ describe("integration: team bulk registration failure semantics", () => {
 
     const tag = runTag();
     const activeYear = 2035;
+    const previousActiveYear = process.env.ACTIVE_YEAR;
     process.env.ACTIVE_YEAR = String(activeYear);
     const eventName = `BULK-UNPAID-${tag}`;
+    const teamName = `BF-TEAM-UNPAID-${tag}`;
 
     try {
       const event = await createTeamEvent({ name: eventName, year: activeYear });
@@ -142,10 +148,10 @@ describe("integration: team bulk registration failure semantics", () => {
       const result = await bulkRegisterTeamByShacklesIds({
         db: prisma,
         eventName,
-        teamName: `TEAM${Math.floor(Math.random() * 100000)}`,
+        teamName,
         shacklesIds: [paid.shacklesId as string, unpaid.shacklesId as string],
         leaderShacklesId: paid.shacklesId as string,
-        stationId: "bulk-fail",
+        stationId: `bulk-fail-${tag}`,
         operationId: `bulk-fail-unpaid-${tag}`,
         lockTeam: false,
         markAttended: false,
@@ -161,11 +167,13 @@ describe("integration: team bulk registration failure semantics", () => {
       expect(registrations).toHaveLength(0);
       expect(teams).toHaveLength(0);
     } finally {
-      await prisma.eventRegistration.deleteMany({ where: { stationId: "bulk-fail" } });
-      await prisma.team.deleteMany({ where: { name: { startsWith: "BULK UNPAID TEAM " } } });
-      await prisma.team.deleteMany({ where: { name: { startsWith: "TEAM" } } });
+      await prisma.eventRegistration.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.team.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.event.deleteMany({ where: { name: eventName } });
       await prisma.payment.deleteMany({ where: { transactionId: { contains: tag } } });
       await prisma.user.deleteMany({ where: { email: { contains: tag } } });
+      if (previousActiveYear !== undefined) process.env.ACTIVE_YEAR = previousActiveYear;
+      else delete process.env.ACTIVE_YEAR;
     }
   }, 30000);
 
@@ -177,8 +185,10 @@ describe("integration: team bulk registration failure semantics", () => {
 
     const tag = runTag();
     const activeYear = 2035;
+    const previousActiveYear = process.env.ACTIVE_YEAR;
     process.env.ACTIVE_YEAR = String(activeYear);
     const eventName = `BULK-ALREADY-${tag}`;
+    const teamName = `BF-TEAM-ALREADY-${tag}`;
 
     try {
       const event = await createTeamEvent({ name: eventName, year: activeYear });
@@ -198,10 +208,10 @@ describe("integration: team bulk registration failure semantics", () => {
       const result = await bulkRegisterTeamByShacklesIds({
         db: prisma,
         eventName,
-        teamName: `TEAM${Math.floor(Math.random() * 100000)}`,
+        teamName,
         shacklesIds: [already.shacklesId as string, fresh.shacklesId as string],
         leaderShacklesId: fresh.shacklesId as string,
-        stationId: "bulk-fail",
+        stationId: `bulk-fail-${tag}`,
         operationId: `bulk-fail-already-${tag}`,
         lockTeam: false,
         markAttended: false,
@@ -212,11 +222,13 @@ describe("integration: team bulk registration failure semantics", () => {
         expect(result.reason).toBe("ALREADY_REGISTERED");
       }
     } finally {
-      await prisma.eventRegistration.deleteMany({ where: { event: { name: { startsWith: "BULK-ALREADY-" } } } });
-      await prisma.team.deleteMany({ where: { name: { startsWith: "BULK ALREADY TEAM " } } });
-      await prisma.team.deleteMany({ where: { name: { startsWith: "TEAM" } } });
+      await prisma.eventRegistration.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.team.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.event.deleteMany({ where: { name: eventName } });
       await prisma.payment.deleteMany({ where: { transactionId: { contains: tag } } });
       await prisma.user.deleteMany({ where: { email: { contains: tag } } });
+      if (previousActiveYear !== undefined) process.env.ACTIVE_YEAR = previousActiveYear;
+      else delete process.env.ACTIVE_YEAR;
     }
   }, 30000);
 
@@ -228,8 +240,10 @@ describe("integration: team bulk registration failure semantics", () => {
 
     const tag = runTag();
     const activeYear = 2035;
+    const previousActiveYear = process.env.ACTIVE_YEAR;
     process.env.ACTIVE_YEAR = String(activeYear);
     const eventName = `BULK-MAX-${tag}`;
+    const teamName = `BF-TEAM-MAX-${tag}`;
 
     try {
       await createTeamEvent({ name: eventName, year: activeYear, teamMaxSize: 2 });
@@ -241,10 +255,10 @@ describe("integration: team bulk registration failure semantics", () => {
       const result = await bulkRegisterTeamByShacklesIds({
         db: prisma,
         eventName,
-        teamName: `TEAM${Math.floor(Math.random() * 100000)}`,
+        teamName,
         shacklesIds: [u1.shacklesId as string, u2.shacklesId as string, u3.shacklesId as string],
         leaderShacklesId: u1.shacklesId as string,
-        stationId: "bulk-fail",
+        stationId: `bulk-fail-${tag}`,
         operationId: `bulk-fail-max-${tag}`,
         lockTeam: false,
         markAttended: false,
@@ -255,11 +269,13 @@ describe("integration: team bulk registration failure semantics", () => {
         expect(result.reason).toBe("TEAM_ABOVE_MAX_SIZE");
       }
     } finally {
-      await prisma.eventRegistration.deleteMany({ where: { stationId: "bulk-fail" } });
-      await prisma.team.deleteMany({ where: { name: { startsWith: "BULK MAX TEAM " } } });
-      await prisma.team.deleteMany({ where: { name: { startsWith: "TEAM" } } });
+      await prisma.eventRegistration.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.team.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.event.deleteMany({ where: { name: eventName } });
       await prisma.payment.deleteMany({ where: { transactionId: { contains: tag } } });
       await prisma.user.deleteMany({ where: { email: { contains: tag } } });
+      if (previousActiveYear !== undefined) process.env.ACTIVE_YEAR = previousActiveYear;
+      else delete process.env.ACTIVE_YEAR;
     }
   }, 30000);
 
@@ -271,8 +287,10 @@ describe("integration: team bulk registration failure semantics", () => {
 
     const tag = runTag();
     const activeYear = 2035;
+    const previousActiveYear = process.env.ACTIVE_YEAR;
     process.env.ACTIVE_YEAR = String(activeYear);
     const eventName = `BULK-CAP-${tag}`;
+    const teamName = `BF-TEAM-CAP-${tag}`;
 
     try {
       const event = await createTeamEvent({ name: eventName, year: activeYear, maxParticipants: 2 });
@@ -291,10 +309,10 @@ describe("integration: team bulk registration failure semantics", () => {
       const result = await bulkRegisterTeamByShacklesIds({
         db: prisma,
         eventName,
-        teamName: `TEAM${Math.floor(Math.random() * 100000)}`,
+        teamName,
         shacklesIds: [newcomer.shacklesId as string],
         leaderShacklesId: newcomer.shacklesId as string,
-        stationId: "bulk-fail",
+        stationId: `bulk-fail-${tag}`,
         operationId: `bulk-fail-cap-${tag}`,
         lockTeam: false,
         markAttended: false,
@@ -305,11 +323,13 @@ describe("integration: team bulk registration failure semantics", () => {
         expect(result.reason).toBe("CAPACITY_FULL");
       }
     } finally {
-      await prisma.eventRegistration.deleteMany({ where: { event: { name: { startsWith: "BULK-CAP-" } } } });
-      await prisma.team.deleteMany({ where: { name: { startsWith: "BULK CAP TEAM " } } });
-      await prisma.team.deleteMany({ where: { name: { startsWith: "TEAM" } } });
+      await prisma.eventRegistration.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.team.deleteMany({ where: { event: { name: eventName } } });
+      await prisma.event.deleteMany({ where: { name: eventName } });
       await prisma.payment.deleteMany({ where: { transactionId: { contains: tag } } });
       await prisma.user.deleteMany({ where: { email: { contains: tag } } });
+      if (previousActiveYear !== undefined) process.env.ACTIVE_YEAR = previousActiveYear;
+      else delete process.env.ACTIVE_YEAR;
     }
   }, 30000);
 });

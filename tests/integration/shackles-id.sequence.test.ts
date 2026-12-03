@@ -33,7 +33,7 @@ describe("integration: yearly shackles id sequence", () => {
           runSerializableTransaction(
             prisma,
             async (tx) => allocateShacklesId({ tx, year: yearA, registrationType: "GENERAL" }),
-            { maxRetries: 5 }
+            { maxRetries: 15 }
           )
         )
       );

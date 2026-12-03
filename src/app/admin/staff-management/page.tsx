@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import {useRouter} from "next/navigation";
 import {
   createStaffUser,
   assignStaffToEvent,
@@ -18,6 +19,8 @@ export default function StaffManagementPage() {
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState<'create' | 'assign' | 'list'>('list')
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+
+  const router = useRouter();
 
   // Form states
   const [createForm, setCreateForm] = useState({
@@ -122,7 +125,7 @@ export default function StaffManagementPage() {
         // Redirection logic for Kit Distribution
         const data = result.data as { isKitEvent?: boolean }
         if (data.isKitEvent) {
-          window.location.href = '/staff/volunteerDashboard'
+          router.push('/staff/volunteerDashboard')
         }
       } else {
         setMessage({

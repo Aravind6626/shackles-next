@@ -5,6 +5,7 @@ const REQUIRED_ENV = {
   SESSION_SECRET: "12345678901234567890123456789012",
   STORAGE_PROVIDER: "local",
   NEXT_PUBLIC_APP_URL: "http://localhost:3000",
+  ENABLE_SCANNER_BULK_TEAM_FLOW: "false",
 };
 
 async function loadEnvModule() {
@@ -16,6 +17,11 @@ describe("env validation", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
     vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("DATABASE_URL", "");
+    vi.stubEnv("SESSION_SECRET", "");
+    vi.stubEnv("STORAGE_PROVIDER", "");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "");
+    vi.stubEnv("ENABLE_SCANNER_BULK_TEAM_FLOW", "");
   });
 
   afterEach(() => {
@@ -30,7 +36,9 @@ describe("env validation", () => {
   });
 
   it("returns validated values when required env vars are present", async () => {
-    Object.assign(process.env, REQUIRED_ENV);
+    for (const [key, value] of Object.entries(REQUIRED_ENV)) {
+      vi.stubEnv(key, value);
+    }
 
     const envValidation = await loadEnvModule();
     const env = envValidation.validateAndGetEnv();

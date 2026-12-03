@@ -37,7 +37,7 @@ export async function runSerializableTransaction<T>(
   callback: (tx: Prisma.TransactionClient) => Promise<T>,
   options?: SerializableRetryOptions
 ): Promise<T> {
-  const maxRetries = options?.maxRetries ?? 6;
+  const maxRetries = options?.maxRetries ?? 12;
   const baseDelayMs = options?.baseDelayMs ?? 40;
   const maxDelayMs = options?.maxDelayMs ?? 400;
   const transactionTimeoutMs = options?.transactionTimeoutMs ?? 15000;
@@ -58,8 +58,9 @@ export async function runSerializableTransaction<T>(
       }
 
       const exponentialDelay = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
-      const jitter = Math.floor(Math.random() * Math.max(1, Math.floor(exponentialDelay / 2)));
-      await sleep(exponentialDelay + jitter);
+      // Full jitter spreads concurrent contenders across the window to prevent lockstep collisions.
+      const delayMs = Math.floor(baseDelayMs / 2 + Math.random() * exponentialDelay);
+      await sleep(delayMs);
       attempt += 1;
     }
   }

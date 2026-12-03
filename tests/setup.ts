@@ -4,7 +4,7 @@ import { PrismaClient } from '@prisma/client';
 
 /**
  * Test setup helpers.
- * - `loadTestEnv()` loads `.env.test`.
+ * - `loadTestEnv()` loads `.env.test` (and falls back to `.env` if needed).
  * - `runMigrations()` runs `prisma migrate deploy`.
  * - `seedAdmin()` creates a default admin user if missing.
  *
@@ -12,10 +12,10 @@ import { PrismaClient } from '@prisma/client';
  * whether to run migrations in CI or use a schema snapshot.
  */
 
-export function loadTestEnv() {
-  if (!existsSync('.env.test')) return;
+function loadEnvFile(filePath: string) {
+  if (!existsSync(filePath)) return;
 
-  const contents = readFileSync('.env.test', 'utf8');
+  const contents = readFileSync(filePath, 'utf8');
   for (const line of contents.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
@@ -24,11 +24,21 @@ export function loadTestEnv() {
     if (equalsIndex === -1) continue;
 
     const key = trimmed.slice(0, equalsIndex).trim();
-    const value = trimmed.slice(equalsIndex + 1).trim();
-    if (!key || process.env[key] !== undefined) continue;
+    const rawValue = trimmed.slice(equalsIndex + 1).trim();
+    const unquoted =
+        (rawValue.startsWith('"') && rawValue.endsWith('"')) ||
+        (rawValue.startsWith("'") && rawValue.endsWith("'"))
+            ? rawValue.slice(1, -1)
+            : rawValue;
 
-    process.env[key] = value;
+    if (!key || process.env[key] !== undefined) continue;
+    process.env[key] = unquoted;
   }
+}
+
+export function loadTestEnv() {
+  loadEnvFile('.env.test');
+  loadEnvFile('.env');
 }
 
 export function runMigrations() {

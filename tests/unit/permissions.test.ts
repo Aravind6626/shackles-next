@@ -22,7 +22,8 @@ describe('Permissions Utility', () => {
       const perms = getPermissionsByRole(Role.ADMIN);
       expect(perms).toContain(Permission.MANAGE_TEAMS);
       expect(perms).toContain(Permission.MANAGE_SCORES);
-      expect(perms.length).toBe(6);
+      expect(perms).toContain(Permission.MANAGE_SUBMISSIONS);
+      expect(perms.length).toBe(7);
     });
 
     it('returns empty array for PARTICIPANT', () => {

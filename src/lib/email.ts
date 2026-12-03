@@ -1,4 +1,5 @@
-import nodemailer from 'nodemailer';
+import nodemailer, { type Transporter } from "nodemailer";
+import type SMTPTransport from "nodemailer/lib/smtp-transport";
 import { safeLogError, safeLogInfo } from '@/lib/safe-log';
 
 export type InlineAttachment = {
@@ -18,8 +19,8 @@ const smtpPass = process.env.SMTP_PASS || '';
 const fromAddress = process.env.SMTP_FROM || '"Shackles Symposium" <noreply@shacklessymposium.com>';
 
 // Lazy-create transporter only when first needed
-let _transporter: nodemailer.Transporter | null = null;
-function getTransporter(): nodemailer.Transporter {
+let _transporter: Transporter | null = null;
+function getTransporter(): Transporter {
   if (!_transporter) {
     if (!smtpHost) throw new Error('SMTP_HOST is not configured');
     _transporter = nodemailer.createTransport({
