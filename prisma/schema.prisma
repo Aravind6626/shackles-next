@@ -147,13 +147,8 @@ model Event {
   maxTeams                   Int?
   maxParticipants            Int?
   isActive                   Boolean                @default(true)
-  isArchived                 Boolean                @default(false)
-  isTemplate                 Boolean                @default(false)
-  templateSourceId           String?
   createdAt                  DateTime               @default(now())
   updatedAt                  DateTime               @updatedAt
-  templateSource             Event?                 @relation("EventTemplateSource", fields: [templateSourceId], references: [id], onDelete: SetNull)
-  templateCopies             Event[]                @relation("EventTemplateSource")
   registrations              EventRegistration[]
   staffAssignments           EventStaffAssignment[]
   markingCriteria            MarkingCriteria?
@@ -161,16 +156,8 @@ model Event {
   paperSubmissions           PaperSubmission[]
 
   @@unique([year, name])
-  @@index([year, isArchived, isActive])
-  @@index([year, isTemplate])
+  @@index([year, isActive])
   @@index([category, year])
-}
-
-model RolePermission {
-  role       Role
-  permission Permission
-
-  @@id([role, permission])
 }
 
 model EventStaffAssignment {
@@ -293,11 +280,12 @@ model ShacklesIdSequence {
   id               String           @id @default(cuid())
   year             Int
   registrationType RegistrationType
+  channel          String           @default("ONLINE")
   lastIssued       Int              @default(0)
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
 
-  @@unique([year, registrationType])
+  @@unique([year, registrationType, channel])
 }
 
 model Session {
@@ -522,6 +510,7 @@ model PaperSubmission {
   selectedAt      DateTime?
   selectedBy      String?
   selectionNote   String?
+  resultNotifiedAt DateTime?
 
   // Phase 3: Presentation (Uploaded file URL for selected teams)
   presentationUrl         String?

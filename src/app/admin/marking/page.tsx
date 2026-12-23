@@ -42,7 +42,6 @@ export default async function AdminMarkingPage({
   const events = await prisma.event.findMany({
     where: {
       year: activeYear,
-      isArchived: false,
       isActive: true,
     },
     select: {

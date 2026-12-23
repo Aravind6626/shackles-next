@@ -6,95 +6,90 @@ import { BCRYPT_ROUNDS } from "@/lib/crypto-config";
 import { prisma } from "@/lib/prisma";
 import { getActiveYear } from "@/lib/edition";
 import { createRateLimiter, rateLimitPresets } from "@/lib/rate-limit";
+import { resolvePassConfig } from "@/lib/pricing";
+import { indianPhoneSchema } from "@/lib/validation/phone";
 
 const registrationRateLimiter = createRateLimiter({
   ...rateLimitPresets.auth,
   keyPrefix: "ratelimit:registration",
 });
 
-import { indianPhoneSchema } from "@/lib/validation/phone";
-
 const FullRegisterSchema = z.object({
-  firstName: z.string().min(2),
-  lastName: z.string().min(1),
-  email: z.string().email(),
+  firstName: z.string().trim().min(2).max(50),
+  lastName: z.string().trim().min(1).max(50),
+  email: z.string().trim().email().max(254),
   phone: indianPhoneSchema,
-  collegeName: z.string().min(2),
-  collegeLoc: z.string().min(2),
-  department: z.string().min(2),
-  yearOfStudy: z.string(),
+  collegeName: z.string().trim().min(2).max(160),
+  collegeLoc: z.string().trim().min(2).max(120),
+  department: z.string().trim().min(2).max(100),
+  yearOfStudy: z.enum(["I", "II", "III", "IV"]),
   gender: z.enum(["MALE", "FEMALE", "OTHER"]),
-  password: z.string().min(8),
-  
-  // --- NEW FIELDS ---
+  password: z.string().min(8).max(128),
   registrationType: z.enum(["GENERAL", "WORKSHOP", "COMBO"]),
-  
-  // Payment
-  amount: z.number(),
-  transactionId: z.string().min(4),
-  proofUrl: z.string().url("Invalid Image URL").optional(),
-  proofPath: z.string().min(1).optional(),
+  transactionId: z.string().trim().min(4).max(100),
+  proofPath: z
+    .string()
+    .trim()
+    .regex(/^payment-proofs\/\d{4}\/\d{2}\/[a-zA-Z0-9._-]+$/, "Invalid payment proof path"),
 });
 
 export async function registerFullUser(data: unknown) {
   const result = FullRegisterSchema.safeParse(data);
-  
   if (!result.success) {
     return { success: false, error: "Invalid Data. Please check all fields." };
   }
 
-  // FIX 5: Rate limit by email to prevent registration spam
-  const rateLimitResult = await registrationRateLimiter.limit(result.data.email.toLowerCase());
+  const normalizedEmail = result.data.email.toLowerCase();
+  const rateLimitResult = await registrationRateLimiter.limit(normalizedEmail);
   if (!rateLimitResult.success) {
     return { success: false, error: "Too many registration attempts. Please try again later." };
   }
 
-  // Extract registrationType specifically
-  const { password, amount, transactionId, proofUrl, proofPath: inputProofPath, registrationType, ...personalDetails } = result.data;
-  if (!proofUrl && !inputProofPath) {
-    return { success: false, error: "Payment proof is required." };
-  }
+  const { password, transactionId, proofPath, registrationType, ...personalDetails } = result.data;
+  const pass = resolvePassConfig(registrationType);
 
   try {
-    // A. Check for existing user
     const existing = await prisma.user.findUnique({
-      where: { email: personalDetails.email }
+      where: { email: normalizedEmail },
+      select: { id: true },
     });
     if (existing) {
       return { success: false, error: "Email already registered." };
     }
 
-    // B. Security Prep
+    const existingPhone = await prisma.user.findFirst({
+      where: { phone: personalDetails.phone },
+      select: { id: true },
+    });
+    if (existingPhone) {
+      return { success: false, error: "Phone number already registered." };
+    }
+
     const hashedPassword = await hash(password, BCRYPT_ROUNDS);
 
-    const proofPath: string | undefined = inputProofPath;
-
-    // D. Create User
     await prisma.user.create({
       data: {
         ...personalDetails,
+        email: normalizedEmail,
         password: hashedPassword,
         role: "APPLICANT",
-        
-        // --- SAVE THE TYPE ---
-        registrationType: registrationType,
-        
-        // Save Payment
+        registrationType,
         payment: {
           create: {
-            amount,
+            // Strictly server-derived price and package type.
+            amount: pass.amount,
+            packageType: pass.packageType,
             transactionId,
-            proofUrl: proofUrl || "",
+            proofUrl: "",
             proofPath,
             status: "PENDING",
-            year: getActiveYear()
-          }
-        }
-      }
+            year: getActiveYear(),
+          },
+        },
+      },
     });
 
     return { success: true };
-
   } catch (error) {
     console.error("Registration Error:", error);
     return { success: false, error: "Registration failed. Please try again." };

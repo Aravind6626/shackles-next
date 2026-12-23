@@ -17,10 +17,6 @@ export function getActiveYearShort() {
   return String(getActiveYear() % 100).padStart(2, "0");
 }
 
-export function getActiveThemeKey() {
-  return process.env.ACTIVE_THEME_KEY?.trim() || "default";
-}
-
 export function getActivePublicDomain() {
   const raw = process.env.ACTIVE_PUBLIC_DOMAIN?.trim();
   if (raw) return raw;

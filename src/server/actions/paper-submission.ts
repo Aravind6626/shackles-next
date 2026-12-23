@@ -123,6 +123,7 @@ export async function updateSelectionStatus(input: {
 export async function publishSelectionResults(input: {
   eventId: string
   presentationDeadline?: string // ISO date string
+  resend?: boolean
 }) {
   const auth = await assertAdminOrCoordinator(input.eventId)
   if (auth.error) {
@@ -133,11 +134,16 @@ export async function publishSelectionResults(input: {
     ? new Date(input.presentationDeadline)
     : null
 
-  // Get all submissions with team members for this event
+  if (presentationDeadline && isNaN(presentationDeadline.getTime())) {
+    return { success: false, error: 'Invalid presentation deadline date' }
+  }
+
+  // Only notify submissions that haven't already been emailed unless explicitly resending.
   const submissions = await prisma.paperSubmission.findMany({
     where: {
       eventId: input.eventId,
-      selectionStatus: { not: 'PENDING' }, // Only publish decided ones
+      selectionStatus: { not: 'PENDING' },
+      ...(input.resend ? {} : { resultNotifiedAt: null }),
     },
     include: {
       team: {
@@ -165,7 +171,7 @@ export async function publishSelectionResults(input: {
   })
 
   if (submissions.length === 0) {
-    return { success: false, error: 'No submissions have been reviewed yet' }
+    return { success: false, error: 'No unnotified reviewed submissions to publish' }
   }
 
   // Update presentation deadline for selected teams
@@ -180,6 +186,13 @@ export async function publishSelectionResults(input: {
       },
     })
   }
+
+  // Mark notified timestamp before dispatching emails to guard against duplicate sends.
+  const notifiedAt = new Date()
+  await prisma.paperSubmission.updateMany({
+    where: { id: { in: submissions.map((s) => s.id) } },
+    data: { resultNotifiedAt: notifiedAt },
+  })
 
   // Send emails to all team members
   const emailPromises: Promise<any>[] = []

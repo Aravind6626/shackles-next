@@ -82,8 +82,6 @@ export async function createTeamForEvent(input: CreateTeamInput): Promise<Create
         participationMode: true,
         category: true,
         isActive: true,
-        isArchived: true,
-        isTemplate: true,
         date: true,
         endDate: true,
         allDay: true,
@@ -100,7 +98,7 @@ export async function createTeamForEvent(input: CreateTeamInput): Promise<Create
       throw new DomainError("EVENT_WRONG_YEAR", "Event is not in the active year");
     }
 
-    if (!event.isActive || event.isArchived || event.isTemplate) {
+    if (!event.isActive) {
       throw new DomainError("EVENT_INVALID_STATE", "Event is not available for registration");
     }
 
@@ -285,8 +283,6 @@ export async function joinTeamByCode(input: JoinTeamInput): Promise<JoinTeamResu
             name: true,
             year: true,
             isActive: true,
-            isArchived: true,
-            isTemplate: true,
             category: true,
             participationMode: true,
             date: true,
@@ -316,7 +312,7 @@ export async function joinTeamByCode(input: JoinTeamInput): Promise<JoinTeamResu
       throw new DomainError("EVENT_WRONG_YEAR", "Event is not in the active year");
     }
 
-    if (!event.isActive || event.isArchived || event.isTemplate) {
+    if (!event.isActive) {
       throw new DomainError("EVENT_INVALID_STATE", "Event is not available");
     }
 

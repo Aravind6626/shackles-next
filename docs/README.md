@@ -23,11 +23,6 @@ This folder contains architecture, migration, rollout, and yearly lifecycle docu
 - PHASE6_READINESS_SIGNOFF.md
 - PHASE6_RELEASE_CHECKLIST.md
 
-## Yearly Edition Lifecycle
-- YEARLY_ARCHIVE_POLICY.md
-- YEARLY_PLAN_STATUS.md
-- YEARLY_ROLLOVER_RUNBOOK.md
-
 ## Working/Evidence Files
 - Runtime evidence and generated artifacts remain under `logs/`.
 - Temporary or discarded working files remain under `unwanted/`.

@@ -68,8 +68,6 @@ export async function GET(request: Request) {
       : {
           event: {
             year: activeYear,
-            isArchived: false,
-            isTemplate: false,
           },
         },
     include: {

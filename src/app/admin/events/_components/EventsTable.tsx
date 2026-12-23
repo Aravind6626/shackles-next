@@ -1,6 +1,5 @@
 import React from 'react';
 import { Prisma } from '@prisma/client';
-import { archiveEventAction, restoreEventAction } from '../actions';
 
 type EventWithRegistrations = Prisma.EventGetPayload<{
   include: {
@@ -18,7 +17,6 @@ interface EventsTableProps {
   events: EventWithRegistrations[];
   selectedYear: number;
   q: string;
-  showArchived: boolean;
 }
 
 function formatDate(date?: Date | null) {
@@ -38,7 +36,7 @@ function formatDateRange(start?: Date | null, end?: Date | null) {
   return `${formatDate(start)} → ${formatDate(end)}`;
 }
 
-export function EventsTable({ events, selectedYear, q, showArchived }: EventsTableProps) {
+export function EventsTable({ events, selectedYear, q }: EventsTableProps) {
   return (
     <div className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
       <div className="overflow-x-auto">
@@ -116,39 +114,16 @@ export function EventsTable({ events, selectedYear, q, showArchived }: EventsTab
                     </div>
                   </td>
                   <td className="px-4 py-3 text-gray-700">
-                    {event.isArchived ? "Archived" : event.isActive ? "Active" : "Inactive"}
+                    {event.isActive ? "Active" : "Inactive"}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2">
                       <a
-                        href={`/admin/events?year=${selectedYear}&edit=${event.id}${q ? `&q=${encodeURIComponent(q)}` : ""}${showArchived ? "&showArchived=true" : ""}`}
+                        href={`/admin/events?year=${selectedYear}&edit=${event.id}${q ? `&q=${encodeURIComponent(q)}` : ""}`}
                         className="rounded-sm border border-gray-300 px-2 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-100"
                       >
                         Edit
                       </a>
-                      {event.isArchived ? (
-                        <form action={restoreEventAction}>
-                          <input type="hidden" name="eventId" value={event.id} />
-                          <input type="hidden" name="year" value={selectedYear} />
-                          <button
-                            type="submit"
-                            className="rounded-sm border border-emerald-300 px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
-                          >
-                            Restore
-                          </button>
-                        </form>
-                      ) : (
-                        <form action={archiveEventAction}>
-                          <input type="hidden" name="eventId" value={event.id} />
-                          <input type="hidden" name="year" value={selectedYear} />
-                          <button
-                            type="submit"
-                            className="rounded-sm border border-amber-300 px-2 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-50"
-                          >
-                            Archive
-                          </button>
-                        </form>
-                      )}
                     </div>
                   </td>
                 </tr>

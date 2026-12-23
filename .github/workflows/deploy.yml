@@ -44,7 +44,7 @@ jobs:
 
 
       # --------------------------------------------------------
-      # 4. Docker build + push (App and Worker)
+      # 4. Docker build + push (Web App)
       # --------------------------------------------------------
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -57,18 +57,6 @@ jobs:
           tags: |
             registry.digitalocean.com/${{ secrets.DO_REGISTRY_NAME }}/shackles-next:${{ github.event.workflow_run.head_sha }}
             registry.digitalocean.com/${{ secrets.DO_REGISTRY_NAME }}/shackles-next:latest
-          cache-from: type=gha
-          cache-to:   type=gha,mode=max
-
-      - name: Build and push Worker
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: Dockerfile.worker
-          push: true
-          tags: |
-            registry.digitalocean.com/${{ secrets.DO_REGISTRY_NAME }}/shackles-worker:${{ github.event.workflow_run.head_sha }}
-            registry.digitalocean.com/${{ secrets.DO_REGISTRY_NAME }}/shackles-worker:latest
           cache-from: type=gha
           cache-to:   type=gha,mode=max
 
@@ -129,5 +117,4 @@ jobs:
           echo "### Deployment triggered ✅" >> $GITHUB_STEP_SUMMARY
           echo "**Commit:** ${{ github.event.workflow_run.head_sha }}" >> $GITHUB_STEP_SUMMARY
           echo "**App Image:** registry.digitalocean.com/${{ secrets.DO_REGISTRY_NAME }}/shackles-next:${{ github.event.workflow_run.head_sha }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Worker Image:** registry.digitalocean.com/${{ secrets.DO_REGISTRY_NAME }}/shackles-worker:${{ github.event.workflow_run.head_sha }}" >> $GITHUB_STEP_SUMMARY
           echo "**App ID:** ${{ vars.DO_APP_ID }}" >> $GITHUB_STEP_SUMMARY

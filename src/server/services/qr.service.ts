@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 export type UserQrPayload = {
   v: 1;
   type: "USER";
@@ -23,6 +25,21 @@ export class QrPayloadError extends Error {
   }
 }
 
+function getQrSigningSecret(): string {
+  const secret = process.env.SESSION_SECRET || process.env.AUTH_SECRET;
+  if (!secret || secret.length < 16) {
+    throw new Error("SESSION_SECRET or AUTH_SECRET must be configured to sign/verify QR codes.");
+  }
+  return secret;
+}
+
+function signBody(bodyB64: string): string {
+  return crypto
+    .createHmac("sha256", getQrSigningSecret())
+    .update(bodyB64)
+    .digest("base64url");
+}
+
 function toBase64Url(text: string) {
   return Buffer.from(text, "utf8").toString("base64url");
 }
@@ -43,18 +60,40 @@ function isNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+/**
+ * Encodes a QR payload as `<base64url(json)>.<base64url(hmac-sha256)>`.
+ */
 export function encodeQrPayload(payload: QrPayload): string {
-  return toBase64Url(JSON.stringify(payload));
+  const body = toBase64Url(JSON.stringify(payload));
+  const sig = signBody(body);
+  return `${body}.${sig}`;
 }
 
+/**
+ * Verifies the HMAC-SHA256 signature in constant time before parsing the payload.
+ */
 export function decodeQrPayload(data: string): QrPayload {
   const trimmed = data.trim();
   if (!trimmed) {
     throw new QrPayloadError("QR payload is empty.");
   }
 
+  const parts = trimmed.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new QrPayloadError("Invalid or unsigned QR code.");
+  }
+
+  const [bodyB64, providedSig] = parts;
+  const expectedSig = signBody(bodyB64);
+
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    throw new QrPayloadError("QR signature verification failed.");
+  }
+
   try {
-    const raw = fromBase64Url(trimmed);
+    const raw = fromBase64Url(bodyB64);
     const parsed: unknown = JSON.parse(raw);
 
     if (!isRecord(parsed) || parsed.v !== 1 || !isString(parsed.type) || !isNumber(parsed.y)) {

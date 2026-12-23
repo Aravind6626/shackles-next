@@ -1,13 +1,49 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Readable } from "node:stream";
+import { ZipArchive } from "archiver";
+import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { assertAdminOrCoordinator } from "@/server/actions/paper-submission";
 import { prisma } from "@/lib/prisma";
-import { ZipArchive } from "archiver";
-import { Readable } from "stream";
-import { createRateLimiter } from "@/lib/rate-limit";
+import { createRateLimiter, getClientIdentifier } from "@/lib/rate-limit";
 import { getSpacesClient, getSpacesConfig } from "@/lib/digitalocean/spaces";
-import { GetObjectCommand } from "@aws-sdk/client-s3";
 
 export const dynamic = "force-dynamic";
+
+const downloadAbstractsRateLimiter = createRateLimiter({
+  maxRequests: 2,
+  windowMs: 60_000,
+  keyPrefix: "api:admin:download-abstracts",
+});
+
+function getAllowedStorageHosts(): Set<string> {
+  const hosts = new Set<string>();
+  const candidates = [
+    process.env.DO_SPACES_ENDPOINT,
+    process.env.DO_SPACES_CDN_BASE_URL,
+    process.env.NEXT_PUBLIC_APP_URL,
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      hosts.add(new URL(raw).hostname.toLowerCase());
+    } catch {
+      // Ignore malformed env values
+    }
+  }
+  return hosts;
+}
+
+function isTrustedHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host.endsWith(".digitaloceanspaces.com")) return true;
+    return getAllowedStorageHosts().has(host);
+  } catch {
+    return false;
+  }
+}
 
 export async function GET(
   req: NextRequest,
@@ -15,23 +51,16 @@ export async function GET(
 ) {
   try {
     const { eventId } = await params;
-    
-    // Rate Limiting
-    const ratelimit = createRateLimiter({ maxRequests: 2, windowMs: 60000 }); // 2 downloads per minute per admin
-    if (ratelimit) {
-      // In app/api routes using NextRequest, we can use IP or a generic admin identifier
-      // Since assertAdminOrCoordinator checks session, we'll use IP as a fallback
-      const ip = req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "127.0.0.1";
-      const { success } = await ratelimit.limit(`download_abstracts:${ip}`);
-      if (!success) {
-        return new NextResponse("Too many requests. Please try again later.", { status: 429 });
-      }
-    }
 
     const auth = await assertAdminOrCoordinator(eventId);
-
     if (auth.error) {
       return new NextResponse(auth.error, { status: 403 });
+    }
+
+    const rateKey = auth.session?.userId || getClientIdentifier(req);
+    const { success } = await downloadAbstractsRateLimiter.limit(rateKey);
+    if (!success) {
+      return new NextResponse("Too many requests. Please try again later.", { status: 429 });
     }
 
     const event = await prisma.event.findUnique({
@@ -59,64 +88,72 @@ export async function GET(
     });
 
     if (submissions.length === 0) {
-      return new NextResponse("No abstracts found for this event.", {
-        status: 404,
-      });
+      return new NextResponse("No abstracts found for this event.", { status: 404 });
     }
 
-    // Set up Archiver stream using Archiver v8 ZipArchive
-    const archive = new ZipArchive({
-      zlib: { level: 5 }, // Moderate compression
+    const archive = new ZipArchive({ zlib: { level: 5 } });
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+
+    let streamFailed = false;
+    let writeChain = Promise.resolve();
+
+    archive.on("data", (chunk: Buffer) => {
+      if (streamFailed) return;
+      writeChain = writeChain
+        .then(() => writer.write(chunk))
+        .catch(() => {
+          streamFailed = true;
+          archive.abort();
+        });
     });
 
-    // Create a TransformStream to convert Node.js stream to Web Stream for Next.js response
-    const { readable, writable } = new TransformStream();
-    
-    // Pipe archiver data to the writable side of the TransformStream
-    const writer = writable.getWriter();
-    archive.on("data", (chunk) => {
-      writer.write(chunk);
-    });
-    
     archive.on("end", () => {
-      writer.close();
+      writeChain.finally(() => {
+        if (!streamFailed) {
+          writer.close().catch(() => {});
+        }
+      });
     });
-    
+
     archive.on("error", (err) => {
       console.error("Archiver error:", err);
-      writer.abort(err);
+      streamFailed = true;
+      writer.abort(err).catch(() => {});
     });
 
-    // Process files asynchronously while streaming
     (async () => {
       for (const sub of submissions) {
-        if (!sub.abstractUrl) continue;
-        
+        if (streamFailed || !sub.abstractUrl) continue;
+
         try {
-          let nodeStream: Readable;
-          let ext = 'pdf';
+          let nodeStream: Readable | null = null;
+          let ext = "pdf";
 
           if (sub.abstractUrl.startsWith("http://") || sub.abstractUrl.startsWith("https://")) {
-            // Legacy HTTP URL fetch
-            const response = await fetch(sub.abstractUrl);
-            if (!response.ok || !response.body) {
-              console.error(`Failed to fetch abstract for team ${sub.team.teamCode}: ${response.statusText}`);
+            if (!isTrustedHttpUrl(sub.abstractUrl)) {
+              console.warn(`[download-abstracts] Skipped untrusted URL for team ${sub.team.teamCode}`);
               continue;
             }
+            const response = await fetch(sub.abstractUrl);
+            if (!response.ok || !response.body) continue;
             const urlObj = new URL(sub.abstractUrl);
-            ext = urlObj.pathname.split('.').pop() || 'pdf';
-            // @ts-expect-error - Readable.fromWeb type definition mismatch with fetch body
+            ext = urlObj.pathname.split(".").pop() || "pdf";
+            // @ts-expect-error - Readable.fromWeb type mismatch with fetch body
             nodeStream = Readable.fromWeb(response.body);
           } else if (sub.abstractUrl.startsWith("/api/")) {
-            // Legacy Local API URL
-            const fullUrl = `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}${sub.abstractUrl}`;
-            const response = await fetch(fullUrl);
+            const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+            const fullUrl = new URL(sub.abstractUrl, appUrl).toString();
+            const response = await fetch(fullUrl, {
+              headers: {
+                cookie: req.headers.get("cookie") || "",
+              },
+            });
             if (!response.ok || !response.body) continue;
-            ext = sub.abstractUrl.split('.').pop() || 'pdf';
-            // @ts-expect-error - Readable.fromWeb type definition mismatch with fetch body
+            ext = sub.abstractUrl.split(".").pop() || "pdf";
+            // @ts-expect-error - Readable.fromWeb type mismatch with fetch body
             nodeStream = Readable.fromWeb(response.body);
           } else {
-            // Raw S3/Spaces Object Key (New Secure Format)
             const client = getSpacesClient();
             const config = getSpacesConfig();
             const command = new GetObjectCommand({
@@ -125,28 +162,26 @@ export async function GET(
             });
             const response = await client.send(command);
             if (!response.Body) continue;
-            
-            ext = sub.abstractUrl.split('.').pop() || 'pdf';
+            ext = sub.abstractUrl.split(".").pop() || "pdf";
             nodeStream = response.Body as Readable;
           }
-          
-          // Sanitize team name for filename
+
+          if (!nodeStream) continue;
+
           const safeTeamName = sub.team.name.replace(/[^a-zA-Z0-9]/g, "_").substring(0, 30);
-          const fileName = `${safeTeamName}_${sub.team.teamCode}_Abstract.${ext}`;
-          
-          archive.append(nodeStream, { name: fileName });
-          
+          const safeExt = ext.replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) || "pdf";
+          archive.append(nodeStream, {
+            name: `${safeTeamName}_${sub.team.teamCode}_Abstract.${safeExt}`,
+          });
         } catch (err) {
           console.error(`Error processing abstract for ${sub.team.teamCode}:`, err);
         }
       }
-      
+
       archive.finalize();
     })();
 
-    // Return the response immediately while the archive is built in the background
     const safeEventName = event.name.replace(/[^a-zA-Z0-9]/g, "_");
-    
     return new NextResponse(readable, {
       headers: {
         "Content-Type": "application/zip",

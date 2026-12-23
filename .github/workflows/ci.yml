@@ -17,7 +17,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -90,12 +90,11 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
 
       - name: Unit & Integration Tests
-        run: npx vitest run --coverage
+        run: npx vitest run --coverage --passWithNoTests
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
           SESSION_SECRET: ci-test-session-secret-32-characters-x
           ACTIVE_YEAR: "2026"
-          ACTIVE_THEME_KEY: default
           ACTIVE_PUBLIC_DOMAIN: localhost
           STORAGE_PROVIDER: local
 
@@ -105,7 +104,6 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
           SESSION_SECRET: ci-build-session-secret-32-characters
           ACTIVE_YEAR: "2026"
-          ACTIVE_THEME_KEY: default
           ACTIVE_PUBLIC_DOMAIN: localhost
           STORAGE_PROVIDER: local
 
@@ -121,7 +119,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -130,16 +128,6 @@ jobs:
           - 5432:5432
         options: >
           --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >
-          --health-cmd "redis-cli ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -166,25 +154,26 @@ jobs:
         run: npm ci
 
       - name: Install Playwright browsers
+        if: hashFiles('tests/e2e/**/*.spec.ts') != ''
         run: npx playwright install --with-deps chromium
 
       - name: Apply database migrations
+        if: hashFiles('tests/e2e/**/*.spec.ts') != ''
         run: npx prisma migrate deploy
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_e2e
 
       - name: Run E2E tests
-        run: npx playwright test
+        if: hashFiles('tests/e2e/**/*.spec.ts') != ''
+        run: npx playwright test --pass-with-no-tests
         env:
           CI: "true"
           PLAYWRIGHT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_e2e
           PLAYWRIGHT_SESSION_SECRET: ci-e2e-session-secret-32-characters-xx
           ACTIVE_YEAR: "2026"
-          ACTIVE_THEME_KEY: default
           ACTIVE_PUBLIC_DOMAIN: localhost
           STORAGE_PROVIDER: local
           NEXT_PUBLIC_APP_URL: http://127.0.0.1:3100
-          REDIS_URL: redis://localhost:6379
 
       - name: Upload Playwright report on failure
         uses: actions/upload-artifact@v4

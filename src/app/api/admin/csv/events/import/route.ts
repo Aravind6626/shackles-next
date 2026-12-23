@@ -264,9 +264,6 @@ function buildEventData(
     isActive: isActiveProvided
       ? toBool(readFirstCsvField(row, headerMap, ["isActive", "active"]), true)
       : true,
-    isArchived: false,
-    isTemplate: false,
-    templateSourceId: null,
   };
 
   return eventData;

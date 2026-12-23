@@ -8,10 +8,15 @@ import { PaymentStatus, RegistrationType, Role, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { getActiveYear } from '@/lib/edition';
+import { resolvePassConfig } from '@/lib/pricing';
+import { indianPhoneSchema } from '@/lib/validation/phone';
+import { createRateLimiter } from '@/lib/rate-limit';
 
-const WINDOW_MS = 10 * 60 * 1000;
-const MAX_REQUESTS_PER_WINDOW = 5;
-const submissionAttempts = new Map<string, number[]>();
+const onspotRateLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 15,
+  keyPrefix: 'action:onspot-register',
+});
 
 function safeRevalidatePath(path: string) {
   try {
@@ -20,8 +25,6 @@ function safeRevalidatePath(path: string) {
     // Ignore revalidation in non-request test environments.
   }
 }
-
-import { indianPhoneSchema } from '@/lib/validation/phone';
 
 function getClientIpFromHeaders(store: Headers) {
   const forwarded = store.get('x-forwarded-for') || '';
@@ -43,41 +46,27 @@ async function getRequestHeadersSafe() {
   }
 }
 
-function consumeRateLimit(key: string, now: number) {
-  const previous = submissionAttempts.get(key) || [];
-  const fresh = previous.filter((timestamp) => now - timestamp < WINDOW_MS);
-
-  if (fresh.length >= MAX_REQUESTS_PER_WINDOW) {
-    submissionAttempts.set(key, fresh);
-    return false;
-  }
-
-  fresh.push(now);
-  submissionAttempts.set(key, fresh);
-  return true;
-}
-
 const PublicOnSpotSchema = z.object({
-  firstName: z.string().trim().min(2),
-  lastName: z.string().trim().min(1),
-  email: z.string().trim().email(),
+  firstName: z.string().trim().min(2).max(50),
+  lastName: z.string().trim().min(1).max(50),
+  email: z.string().trim().email().max(254),
   phone: indianPhoneSchema,
-  password: z.string().min(8),
-  collegeName: z.string().trim().min(2),
-  collegeLoc: z.string().trim().min(2),
-  department: z.string().trim().min(2),
-  yearOfStudy: z.string().trim().min(1),
+  password: z.string().min(8).max(128),
+  collegeName: z.string().trim().min(2).max(160),
+  collegeLoc: z.string().trim().min(2).max(120),
+  department: z.string().trim().min(2).max(100),
+  yearOfStudy: z.enum(['I', 'II', 'III', 'IV']),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
   registrationType: z.enum(['GENERAL', 'WORKSHOP', 'COMBO']),
-  amount: z.number().int().positive(),
   paymentChannel: z.enum(['CASH', 'ONLINE']).default('CASH'),
-  transactionId: z.string().trim().optional(),
-  proofUrl: z.string().trim().optional(),
-  proofPath: z.string().trim().optional(),
-  stationId: z.string().trim().optional(),
-  deviceId: z.string().trim().optional(),
-  referralSource: z.string().trim().optional(),
-  notes: z.string().trim().optional(),
+  transactionId: z.string().trim().max(100).optional(),
+  proofPath: z
+    .string()
+    .trim()
+    .regex(/^payment-proofs\/\d{4}\/\d{2}\/[a-zA-Z0-9._-]+$/, 'Invalid payment proof path')
+    .optional(),
+  referralSource: z.string().trim().max(120).optional(),
+  notes: z.string().trim().max(500).optional(),
 });
 
 export type PublicOnSpotInput = z.infer<typeof PublicOnSpotSchema>;
@@ -91,20 +80,19 @@ export async function registerOnSpotParticipant(input: unknown) {
   const data = parsed.data;
   const headerStore = await getRequestHeadersSafe();
   const clientIp = headerStore ? getClientIpFromHeaders(headerStore) : 'unknown';
-  const deviceFingerprint = (data.deviceId || '').trim().toLowerCase() || 'no-device';
-  const now = Date.now();
 
-  const rateKey = `${clientIp}:${deviceFingerprint}`;
-  if (!consumeRateLimit(rateKey, now)) {
+  // Rate limit by IP only (never include client-supplied deviceId).
+  const rl = await onspotRateLimiter.limit(clientIp);
+  if (!rl.success) {
     return {
       success: false as const,
-      error: 'Too many submissions from this device/network. Please wait a few minutes and try again.',
+      error: 'Too many submissions from this network. Please wait a few minutes and try again.',
     };
   }
 
   const normalizedEmail = data.email.toLowerCase();
 
-  if (data.paymentChannel === 'ONLINE' && !data.transactionId && !data.proofUrl && !data.proofPath) {
+  if (data.paymentChannel === 'ONLINE' && !data.transactionId && !data.proofPath) {
     return {
       success: false as const,
       error: 'Online payment needs transaction reference or payment proof.',
@@ -117,9 +105,7 @@ export async function registerOnSpotParticipant(input: unknown) {
   }
 
   const existingUserByPhone = await prisma.user.findFirst({
-    where: {
-      phone: data.phone,
-    },
+    where: { phone: data.phone },
     select: { id: true },
   });
 
@@ -130,6 +116,7 @@ export async function registerOnSpotParticipant(input: unknown) {
     };
   }
 
+  const pass = resolvePassConfig(data.registrationType as RegistrationType);
   const passwordHash = await hash(data.password, BCRYPT_ROUNDS);
   const fallbackTransaction = `ONSPOT-PENDING-${Date.now()}`;
 
@@ -151,25 +138,25 @@ export async function registerOnSpotParticipant(input: unknown) {
           registrationType: data.registrationType as RegistrationType,
           payment: {
             create: {
-              amount: data.amount,
+              // Strictly server-derived price and package type; always PENDING.
+              amount: pass.amount,
+              packageType: pass.packageType,
               transactionId: data.transactionId || fallbackTransaction,
-              proofUrl: data.proofUrl || '',
-              proofPath: data.proofPath,
+              proofUrl: '',
+              proofPath: data.proofPath ?? null,
               status: PaymentStatus.PENDING,
               paymentChannel: data.paymentChannel,
               captureSource: 'ON_SPOT',
-              year: getActiveYear()
+              year: getActiveYear(),
             },
           },
         },
         select: { id: true },
       });
 
-      await (tx as Prisma.TransactionClient & { onSpotProfile: { create: (args: unknown) => Promise<unknown> } }).onSpotProfile.create({
+      await tx.onSpotProfile.create({
         data: {
           userId: user.id,
-          stationId: data.stationId || null,
-          deviceId: data.deviceId || null,
           referralSource: data.referralSource || null,
           notes: data.notes || null,
         },

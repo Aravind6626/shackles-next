@@ -1,109 +1,69 @@
 # Deployment Guide: Shackles Symposium
 
-This application is containerized and designed for deployment on any VPS (DigitalOcean, AWS, Linode, etc.) using Docker Compose.
+This application runs as a single Next.js container backed by PostgreSQL 16 with `pgvector` (used for both Prisma models and the RAG event chatbot).
 
-## 📋 Prerequisites
+## Prerequisites
 - **Docker** & **Docker Compose** installed on the server.
-- **OpenSSL** installed (for local key generation).
-- A domain name (optional but recommended for SSL).
+- **OpenSSL** installed (for generating secrets).
+- A domain name (recommended for HTTPS).
 
-## 🚀 One-Click Deployment (Quick Start)
+## Quick Start (Docker Compose)
 
 1. **Clone the repository**:
    ```bash
    git clone <your-repo-url>
-   cd shackles_symposium
+   cd shackles-next
    ```
 
-2. **Setup Environment Variables**:
-   Create a `.env` file in the root directory. You can use `.env.example` as a template.
+2. **Configure environment variables**:
    ```bash
    cp .env.example .env
-   ```
-   **Important**: Ensure `NEXTAUTH_SECRET` and `SESSION_SECRET` are long random strings.
-   ```bash
-   # Generate a secret
-   openssl rand -base64 32
+   openssl rand -base64 32  # Use for SESSION_SECRET and AUTH_SECRET
    ```
 
-3. **Build and Start**:
+3. **Start PostgreSQL + App**:
    ```bash
-   docker-compose up --build -d
+   docker compose --profile production up --build -d
    ```
 
-4. **Initialize Database**:
-   Run migrations inside the running container:
+4. **Apply migrations & initialize RAG table**:
    ```bash
    docker exec -it shackles-app npx prisma migrate deploy
+   docker exec -i shackles-local-db psql -U postgres -d shackles_symposium < prisma/sql/rag_init.sql
    ```
 
-## 🏗️ Architecture
-- **App (`shackles-app`)**: Next.js production server (Standalone mode).
-- **Worker (`shackles-worker`)**: Background job processor for heavy tasks (QR generation, CSV exports).
-- **Database (`shackles-local-db`)**: PostgreSQL 16.
-- **Cache (`shackles-local-valkey`)**: Valkey 8 for BullMQ and rate-limiting.
+## Architecture
+- **App (`shackles-app`)**: Next.js standalone server (handles web UI, API routes, inline QR generation, CSV exports, and RAG chat).
+- **Database (`shackles-local-db`)**: PostgreSQL 16 with `pgvector`.
 
-## 🔑 Key Configuration
+## Key Configuration
 | Variable | Description |
-|----------|-------------|
-| `DATABASE_URL` | Connection string for Postgres. In Docker, use `postgresql://postgres:password@db:5432/shackles_local`. |
-| `VALKEY_URL` | Connection string for Valkey. In Docker, use `redis://valkey:6379`. |
-| `NEXTAUTH_URL` | The public URL of your app (e.g., `https://shackles.yourdomain.com`). |
-| `STORAGE_PROVIDER` | Set to `spaces` for DigitalOcean or `local` for container storage. |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string (`postgresql://postgres:password@db:5432/shackles_symposium`). |
+| `NEXTAUTH_URL` / `NEXT_PUBLIC_APP_URL` | Public URL of the app. |
+| `SESSION_SECRET` / `AUTH_SECRET` | Random secret (minimum 32 characters). |
+| `STORAGE_PROVIDER` | `digitalocean` (DO Spaces) or `local`. |
+| `RESEND_API_KEY` / `SMTP_*` | Resend is used in production; SMTP (Nodemailer) is used for testing and fallback. |
+| `GEMINI_API_KEY` | Google Gemini API key for the event RAG chatbot. |
 
-## 🛠️ Production Best Practices
+## Production Notes
 
 ### SSL / HTTPS
-It is highly recommended to use a reverse proxy like **Nginx** or **Caddy** with Let's Encrypt to handle SSL.
-Example Caddyfile:
+Put a reverse proxy (e.g., **Caddy** or **Nginx**) in front of port `3000`:
 ```caddy
 shackles.yourdomain.com {
     reverse_proxy localhost:3000
 }
 ```
 
-### Database Backups
-Since the database is running in a container, ensure the `postgres_data` volume is backed up regularly.
+### Backups
 ```bash
 docker exec shackles-local-db pg_dumpall -U postgres > backup.sql
 ```
 
-### Resource Management
-Monitor memory usage, especially for the `worker` service if processing large CSV files.
-```bash
-docker stats
-```
-
-## 🔄 Updates
-To deploy updates from your repository:
+### Updates
 ```bash
 git pull
-docker-compose up --build -d
+docker compose --profile production up --build -d
 docker exec -it shackles-app npx prisma migrate deploy
-```
-
-## 🔒 Branch Protection (Recommended)
-
-Configure branch protection on `main` to prevent accidental pushes and ensure CI always gates deployments.
-
-**Settings → Branches → Add rule → `main`:**
-
-| Setting | Value |
-|---|---|
-| Require a pull request before merging | ✅ |
-| Required approvals | 1 |
-| Require status checks to pass | ✅ |
-| Required checks | `Lint · Typecheck · Unit Tests · Build` |
-| Require branches to be up to date | ✅ |
-| Do not allow bypassing | ✅ |
-| Restrict force pushes | ✅ |
-
-Or via GitHub CLI:
-```bash
-gh api repos/{owner}/{repo}/branches/main/protection \
-  --method PUT \
-  --field required_status_checks='{"strict":true,"contexts":["Lint · Typecheck · Unit Tests · Build"]}' \
-  --field enforce_admins=true \
-  --field required_pull_request_reviews='{"required_approving_review_count":1}' \
-  --field restrictions=null
 ```

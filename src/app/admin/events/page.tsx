@@ -27,12 +27,10 @@ export default async function AdminEventsPage({ searchParams }: { searchParams?:
   const activeYear = getActiveYear();
   const yearParam = typeof resolvedSearchParams.year === "string" ? Number(resolvedSearchParams.year) : activeYear;
   const selectedYear = Number.isInteger(yearParam) && yearParam >= 2000 && yearParam <= 3000 ? yearParam : activeYear;
-  const showArchived = typeof resolvedSearchParams.showArchived === "string" && resolvedSearchParams.showArchived === "true";
   const createType = typeof resolvedSearchParams.create === "string" ? resolvedSearchParams.create.toUpperCase() : null;
 
   const where: Prisma.EventWhereInput = { year: selectedYear };
   if (q) where.name = { contains: q, mode: "insensitive" };
-  if (!showArchived) where.isArchived = false;
 
   const events = await prisma.event.findMany({
     where,
@@ -68,14 +66,12 @@ export default async function AdminEventsPage({ searchParams }: { searchParams?:
         <EventFilters
           selectedYear={selectedYear}
           q={q}
-          showArchived={showArchived}
         />
 
         <EventsTable 
           events={events}
           selectedYear={selectedYear}
           q={q}
-          showArchived={showArchived}
         />
 
         <EventModals 
@@ -83,7 +79,6 @@ export default async function AdminEventsPage({ searchParams }: { searchParams?:
           createType={createType}
           selectedYear={selectedYear}
           q={q}
-          showArchived={showArchived}
           formReset={formReset}
         />
       </div>

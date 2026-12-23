@@ -25,10 +25,11 @@ export async function loginUser(prevState: unknown, formData: FormData) {
     return { error: "Invalid email or password format." };
   }
 
-  const { email, password } = result.data;
+  const email = result.data.email.trim().toLowerCase();
+  const password = result.data.password;
 
   // FIX 4: Rate limit before DB lookup to prevent brute force
-  const rateLimitResult = await loginRateLimiter.limit(email.toLowerCase());
+  const rateLimitResult = await loginRateLimiter.limit(email);
   if (!rateLimitResult.success) {
     return { error: "Too many login attempts. Please try again later." };
   }

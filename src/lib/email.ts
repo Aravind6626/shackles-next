@@ -18,6 +18,15 @@ const smtpUser = process.env.SMTP_USER || '';
 const smtpPass = process.env.SMTP_PASS || '';
 const fromAddress = process.env.SMTP_FROM || '"Shackles Symposium" <noreply@shacklessymposium.com>';
 
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
 // Lazy-create transporter only when first needed
 let _transporter: Transporter | null = null;
 function getTransporter(): Transporter {
@@ -100,21 +109,21 @@ async function sendEmailHybrid(to: string, subject: string, html: string, attach
   const forceResend = provider === 'resend';
   const forceSmtp = provider === 'smtp';
 
-  // In production try Resend first, or if explicitly configured to use resend
-  if (resendApiKey && (forceResend || (!forceSmtp && process.env.NODE_ENV !== 'development'))) {
+  // Production uses Resend first (with SMTP fallback); dev/test defaults to SMTP unless EMAIL_PROVIDER=resend.
+  if (resendApiKey && (forceResend || (!forceSmtp && process.env.NODE_ENV === 'production'))) {
     const result = await sendViaResend(to, subject, html, attachments);
     if (result.success) {
       safeLogInfo('[EMAIL]', `Sent via Resend to ${to}`);
       return { success: true };
     }
-    safeLogInfo('[EMAIL] Warning', `Resend failed (${result.error}), falling back to Nodemailer`);
+    safeLogInfo('[EMAIL] Warning', `Resend failed (${result.error}), falling back to Nodemailer SMTP`);
   }
   const result = await sendViaNodemailer(to, subject, html, attachments);
   if (result.success) {
     safeLogInfo('[EMAIL]', `Sent via Nodemailer to ${to}`);
     return { success: true };
   }
-  safeLogError('[EMAIL] Error', new Error(`Both transports failed for ${to}: ${result.error}`));
+  safeLogError('[EMAIL] Error', new Error(`Email transports failed for ${to}: ${result.error}`));
   return { success: false, error: result.error };
 }
 
@@ -168,19 +177,25 @@ export async function sendTeamInviteEmail(params: {
     console.log('------------------------');
   }
 
+  const leaderName = escapeHtml(params.leaderName);
+  const teamName = escapeHtml(params.teamName);
+  const eventName = escapeHtml(params.eventName);
+  const teamCode = escapeHtml(params.teamCode);
+  const safeInviteLink = escapeHtml(inviteLink);
+
   const html = `
     <div style="font-family:sans-serif;padding:24px;max-width:480px">
       <h2 style="margin-bottom:8px">You're invited to join a team!</h2>
-      <p><strong>${params.leaderName}</strong> has invited you to join team
-         <strong>${params.teamName}</strong> for <strong>${params.eventName}</strong>.</p>
+      <p><strong>${leaderName}</strong> has invited you to join team
+         <strong>${teamName}</strong> for <strong>${eventName}</strong>.</p>
       <p style="margin-top:12px">
         <span style="font-size:13px;color:#555">Team Code:</span><br>
-        <strong style="font-size:20px;letter-spacing:2px;font-family:monospace">${params.teamCode}</strong>
+        <strong style="font-size:20px;letter-spacing:2px;font-family:monospace">${teamCode}</strong>
       </p>
       <p style="margin-top:8px;font-size:13px;color:#555">
         Click the button below to open the event page. Log in and the invite will auto-apply.
       </p>
-      <a href="${inviteLink}"
+      <a href="${safeInviteLink}"
          style="display:inline-block;margin-top:16px;padding:10px 24px;background:#000;color:#fff;text-decoration:none;border-radius:6px">
         Join Team
       </a>

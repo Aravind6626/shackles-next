@@ -28,7 +28,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           return null;
         }
 
-        const { email, password } = validatedCredentials.data;
+        const email = validatedCredentials.data.email.trim().toLowerCase();
+        const password = validatedCredentials.data.password;
 
         // Find user
         const user = await prisma.user.findUnique({

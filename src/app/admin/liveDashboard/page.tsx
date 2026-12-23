@@ -31,7 +31,6 @@ export default async function LiveDashboardPage({
   const leaderboardEvents = await prisma.event.findMany({
     where: {
       year: activeYear,
-      isArchived: false,
       isActive: true,
     },
     select: {
@@ -59,7 +58,7 @@ export default async function LiveDashboardPage({
     ? leaderboardEvents.find((event) => event.id === selectedEventId)
     : leaderboardEvents[0];
 
-  const liveEventCount = events.filter((event) => event.isActive && !event.isArchived).length;
+  const liveEventCount = events.filter((event) => event.isActive).length;
  const activeRegistrations = events.reduce(
   (sum, event) => sum + event.registrations.length,
   0

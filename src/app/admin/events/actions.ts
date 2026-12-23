@@ -8,7 +8,6 @@ import { EventParticipationMode } from "@prisma/client";
 import { logAdminAudit } from "@/lib/admin-audit";
 import { getActiveYear } from "@/lib/edition";
 import { revalidatePublicEvents } from "@/lib/cached-queries";
-import { archiveEventById, restoreEventById } from "@/server/services/event-archive.service";
 import { normalizeIndianPhone } from "@/lib/validation/phone";
 
 
@@ -57,58 +56,6 @@ export async function assertAdmin() {
 
 function revalidateEventPaths() {
   revalidatePublicEvents();
-}
-
-export async function archiveEventAction(formData: FormData) {
-  'use server'
-  const admin = await assertAdmin();
-
-  const eventId = (formData.get("eventId") as string | null)?.trim();
-  if (!eventId) return;
-
-  await archiveEventById(prisma, eventId);
-
-  revalidateEventPaths();
-  revalidatePath("/admin/event-registrations");
-  revalidatePath("/admin/adminDashboard");
-
-  await logAdminAudit({
-    action: "EVENT_ARCHIVE",
-    actorId: admin.id,
-    actorEmail: admin.email,
-    target: eventId,
-    status: "SUCCESS",
-  });
-
-  const year = (formData.get("year") as string | null)?.trim();
-  const selectedYear = year || String(getActiveYear());
-  redirect(`/admin/events?year=${encodeURIComponent(selectedYear)}&formReset=${Date.now()}`);
-}
-
-export async function restoreEventAction(formData: FormData) {
-  'use server'
-  const admin = await assertAdmin();
-
-  const eventId = (formData.get("eventId") as string | null)?.trim();
-  if (!eventId) return;
-
-  await restoreEventById(prisma, eventId);
-
-  revalidateEventPaths();
-  revalidatePath("/admin/event-registrations");
-  revalidatePath("/admin/adminDashboard");
-
-  await logAdminAudit({
-    action: "EVENT_RESTORE",
-    actorId: admin.id,
-    actorEmail: admin.email,
-    target: eventId,
-    status: "SUCCESS",
-  });
-
-  const year = (formData.get("year") as string | null)?.trim();
-  const selectedYear = year || String(getActiveYear());
-  redirect(`/admin/events?year=${encodeURIComponent(selectedYear)}&showArchived=true&formReset=${Date.now()}`);
 }
 
 export async function updateEventAction(prevState: any, formData: FormData) {
@@ -328,9 +275,6 @@ export async function createEventAction(prevState: any, formData: FormData) {
     maxTeams,
     maxParticipants,
     isActive,
-    isArchived: false,
-    isTemplate: false,
-    templateSourceId: null,
   };
 
   if (existingEvent) {

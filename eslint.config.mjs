@@ -29,9 +29,6 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    // Generated PWA artifacts:
-    "public/sw.js",
-    "public/workbox-*.js",
     // Archived files moved out of active codebase:
     "unwanted/**",
   ]),

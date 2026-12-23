@@ -3,40 +3,62 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { getSession } from "@/lib/session";
+import { ALLOWED_ACCOMMODATION_DAYS } from "@/lib/pricing";
 
 const AccommodationSchema = z.object({
-  userId: z.string(),
-  days: z.array(z.string()).min(1, "Select at least one day"),
+  days: z
+    .array(z.enum(ALLOWED_ACCOMMODATION_DAYS))
+    .min(1, "Select at least one day")
+    .max(ALLOWED_ACCOMMODATION_DAYS.length)
+    .transform((items) => Array.from(new Set(items))),
 });
 
 export async function registerAccommodation(data: unknown) {
+  const session = await getSession();
+  if (!session?.userId) {
+    return { success: false, error: "Please log in to request accommodation." };
+  }
+
   const result = AccommodationSchema.safeParse(data);
-  
   if (!result.success) {
-    return { success: false, error: "Please select at least one day." };
+    return { success: false, error: "Please select valid accommodation day(s)." };
   }
 
   try {
-    // Check if already registered
-    const existing = await prisma.accommodation.findUnique({
-      where: { userId: result.data.userId }
-    });
+    const userId = String(session.userId);
 
-    if (existing) {
-      return { success: false, error: "You have already requested accommodation." };
-    }
+    const outcome = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: {
+          payment: { select: { status: true } },
+          accommodation: { select: { id: true } },
+        },
+      });
 
-    // Save to DB
-    await prisma.accommodation.create({
-      data: {
-        userId: result.data.userId,
-        days: result.data.days
+      if (!user || user.payment?.status !== "VERIFIED") {
+        return { success: false as const, error: "Verified payment is required for accommodation." };
       }
+
+      if (user.accommodation) {
+        return { success: false as const, error: "You have already requested accommodation." };
+      }
+
+      await tx.accommodation.create({
+        data: {
+          userId,
+          days: result.data.days,
+        },
+      });
+
+      return { success: true as const };
     });
 
-    revalidatePath('/accommodation');
-    return { success: true };
-
+    if (outcome.success) {
+      revalidatePath("/accommodation");
+    }
+    return outcome;
   } catch (error) {
     console.error("Accommodation Error:", error);
     return { success: false, error: "Failed to register request." };

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback, memo } from "react";
-import { useIdleCallback } from "@/hooks/usePerformance";
 
 type CountdownValue = {
   days: string;
@@ -80,10 +79,6 @@ export const CountdownOptimized = memo(function CountdownOptimized() {
       clearInterval(timer);
     };
   }, [computeCountdown]);
-
-  useIdleCallback(() => {
-    // Additional polish updates deferred to idle time
-  });
 
   return (
     <div className="flex flex-col gap-8">

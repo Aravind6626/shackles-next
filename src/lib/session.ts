@@ -3,6 +3,7 @@ import { auth, signOut } from '@/auth'
 import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { Permission, Role } from '@prisma/client'
+import { hasPermission } from '@/lib/permissions'
 
 /**
  * Auth.js v5 compatible session wrapper
@@ -77,15 +78,7 @@ export async function requireEventStaff(eventId: string, permission?: Permission
 
   // If permission specified, verify role has it
   if (permission) {
-    const rolePermission = await prisma.rolePermission.findFirst({
-      where: {
-        role: userRole as Role,
-        permission,
-      },
-      select: { role: true },
-    })
-
-    if (!rolePermission) {
+    if (!hasPermission(userRole as Role, permission)) {
       redirect('/staff/no-permission')
     }
   }
@@ -162,11 +155,12 @@ export async function checkEventStaff(
     return { allowed: false, error: 'Forbidden role' }
   }
 
-  // Check if user is assigned to this event (either as COORDINATOR or VOLUNTEER)
+  // Check if user is assigned to this event with the matching staff role
   const assignment = await prisma.eventStaffAssignment.findFirst({
     where: {
       eventId,
       userId: session.userId,
+      staffRole: userRole === 'COORDINATOR' ? 'COORDINATOR' : 'VOLUNTEER',
     },
     select: { id: true },
   })
@@ -177,15 +171,7 @@ export async function checkEventStaff(
 
   // If permission specified, verify role has it
   if (permission) {
-    const rolePermission = await prisma.rolePermission.findFirst({
-      where: {
-        role: userRole as Role,
-        permission,
-      },
-      select: { role: true },
-    })
-
-    if (!rolePermission) {
+    if (!hasPermission(userRole as Role, permission)) {
       return { allowed: false, error: `Missing permission: ${permission}` }
     }
   }

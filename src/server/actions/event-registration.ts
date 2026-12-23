@@ -11,6 +11,8 @@ import { getActiveYear } from '@/lib/edition'
 import { normalizeTeamName, validateTeamName, generateUniqueJoinCode } from '@/server/services/team-registration.service'
 import { sendTeamCreatedEmail } from '@/server/services/email.service'
 import { lockTeam } from '@/server/services/team-operations.service'
+import { canAccessEventCategory } from '@/server/services/registration-helpers.service'
+import { runSerializableTransaction } from '@/server/services/transaction.service'
 
 function normalizeName(name: string) {
   return name.trim().toUpperCase()
@@ -78,6 +80,12 @@ async function performRegistrationChecks(tx: Prisma.TransactionClient, user: Use
   if (user.payment?.status !== 'VERIFIED') {
     return { error: 'Only payment-verified users can register for events.' }
   }
+  if (user.payment?.year != null && user.payment.year !== getActiveYear()) {
+    return { error: 'Your payment is not valid for the active event year.' }
+  }
+  if (user.payment?.packageType && !canAccessEventCategory(user.payment.packageType, event.category)) {
+    return { error: 'Your registration pass does not cover this event category.' }
+  }
 
   const isTeamEvent = event.participationMode === 'TEAM'
 
@@ -89,8 +97,6 @@ async function performRegistrationChecks(tx: Prisma.TransactionClient, user: Use
         eventId: { not: event.id },
         event: {
           year: getActiveYear(),
-          isArchived: false,
-          isTemplate: false,
           isAllDay: false,
           date: { not: null },
         },
@@ -123,14 +129,16 @@ export async function registerForIndividualEvent(input: { eventName: string }) {
   const normalizedEventName = normalizeName(input.eventName)
 
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializableTransaction(prisma, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: auth.session!.userId }, include: { payment: true } })
       if (!user) return { error: 'User not found.' }
 
       const event = await tx.event.findFirst({
-        where: { name: { equals: normalizedEventName, mode: 'insensitive' }, year: getActiveYear(), isArchived: false, isActive: true },
+        where: { name: { equals: normalizedEventName, mode: 'insensitive' }, year: getActiveYear(), isActive: true },
       })
       if (!event) return { error: 'Event is not available.' }
+
+      await tx.$executeRaw`SELECT id FROM "Event" WHERE id = ${event.id} FOR UPDATE`
 
       const checks = await performRegistrationChecks(tx, user, event, 'jointeam')
       if (checks.error) return { error: checks.error }
@@ -169,14 +177,16 @@ export async function createTeamViaForm(input: { eventName: string; teamName: st
   const teamNameInput = input.teamName.trim()
 
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializableTransaction(prisma, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: auth.session!.userId }, include: { payment: true } })
       if (!user || !user.shacklesId) return { error: 'Shackles ID required.' }
 
       const event = await tx.event.findFirst({
-        where: { name: { equals: normalizedEventName, mode: 'insensitive' }, year: getActiveYear(), isArchived: false, isActive: true },
+        where: { name: { equals: normalizedEventName, mode: 'insensitive' }, year: getActiveYear(), isActive: true },
       })
       if (!event) return { error: 'Event not found.' }
+
+      await tx.$executeRaw`SELECT id FROM "Event" WHERE id = ${event.id} FOR UPDATE`
 
       const checks = await performRegistrationChecks(tx, user, event, 'createteam')
       if (checks.error) return { error: checks.error }
@@ -264,7 +274,7 @@ export async function joinTeamViaCode(input: { eventName: string; teamCode?: str
   const normalizedEventName = normalizeName(input.eventName)
 
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializableTransaction(prisma, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: auth.session!.userId }, include: { payment: true } })
       if (!user || !user.shacklesId) return { error: 'Shackles ID required.' }
 
@@ -272,6 +282,8 @@ export async function joinTeamViaCode(input: { eventName: string; teamCode?: str
         where: { name: { equals: normalizedEventName, mode: 'insensitive' }, year: getActiveYear(), isActive: true },
       })
       if (!event) return { error: 'Event not found.' }
+
+      await tx.$executeRaw`SELECT id FROM "Event" WHERE id = ${event.id} FOR UPDATE`
 
       const checks = await performRegistrationChecks(tx, user, event, 'jointeam')
       if (checks.error) return { error: checks.error }
@@ -363,12 +375,12 @@ export async function completeTeamRegistration(input: { eventName: string; teamC
   const normalizedEventName = normalizeName(input.eventName)
 
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializableTransaction(prisma, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: auth.session!.userId } })
       if (!user) return { error: 'User not found' }
 
       const event = await tx.event.findFirst({
-        where: { name: { equals: normalizedEventName, mode: 'insensitive' }, year: getActiveYear() },
+        where: { name: { equals: normalizedEventName, mode: 'insensitive' }, year: getActiveYear(), isActive: true },
       })
       if (!event) return { error: 'Event not found.' }
 
@@ -424,7 +436,19 @@ export async function sendTeamInvite(input: { eventId: string; teamCode: string;
 
     if (team.leaderUserId !== session.userId) {
       const requestor = await prisma.user.findUnique({ where: { id: session.userId }, select: { role: true } })
-      if (!requestor || !['ADMIN', 'COORDINATOR'].includes(requestor.role)) {
+      if (!requestor) return { success: false, error: 'Unauthorized.' }
+
+      if (requestor.role === 'ADMIN') {
+        // Allowed
+      } else if (requestor.role === 'COORDINATOR') {
+        const assignment = await prisma.eventStaffAssignment.findFirst({
+          where: { eventId, userId: session.userId, staffRole: 'COORDINATOR' },
+          select: { id: true },
+        })
+        if (!assignment) {
+          return { success: false, error: 'Not assigned as coordinator for this event.' }
+        }
+      } else {
         return { success: false, error: 'Only leader or admin can invite.' }
       }
     }
@@ -520,8 +544,8 @@ export async function getPublicEventStats(category?: string) {
   try {
     const activeYear = getActiveYear()
     const events = await prisma.event.findMany({
-      where: category ? { year: activeYear, isActive: true, isArchived: false, isTemplate: false, type: { equals: category, mode: 'insensitive' } } 
-                      : { year: activeYear, isActive: true, isArchived: false, isTemplate: false },
+      where: category ? { year: activeYear, isActive: true, type: { equals: category, mode: 'insensitive' } } 
+                      : { year: activeYear, isActive: true },
       select: {
         id: true, name: true, year: true, type: true, dayLabel: true, date: true, endDate: true, description: true, rulesUrl: true,
         coordinatorName: true, coordinatorPhone: true, trainerName: true, contactName: true, contactPhone: true, participationMode: true,

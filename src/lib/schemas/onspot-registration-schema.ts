@@ -28,18 +28,7 @@ export const onspotRegistrationSchema = z.object({
 }).refine((data) => data.password === data.confirmPassword, {
   message: 'Passwords do not match',
   path: ['confirmPassword'],
-}).refine(
-  (data) => {
-    if (data.paymentChannel === 'ONLINE') {
-      return !!(data.transactionId || data.proofUrl || data.proofPath);
-    }
-    return true;
-  },
-  {
-    message: 'For online payment, add a transaction ID or upload payment proof',
-    path: ['transactionId'],
-  }
-);
+});
 
 // We use .input to get the type that includes optional fields for defaultValues
 export type OnspotRegistrationData = z.infer<typeof onspotRegistrationSchema>;

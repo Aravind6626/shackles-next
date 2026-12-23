@@ -58,45 +58,18 @@ All environment variables are validated at app startup using **Zod schemas** (`s
 
 **Validated Variables:**
 - **Core (Required):** DATABASE_URL, SESSION_SECRET, STORAGE_PROVIDER, NEXT_PUBLIC_APP_URL
-- **Production (Required in production):** ACTIVE_YEAR, ACTIVE_THEME_KEY, ACTIVE_PUBLIC_DOMAIN
+- **Production (Required in production):** ACTIVE_YEAR, ACTIVE_PUBLIC_DOMAIN
 - **Conditional (If enabled):** DigitalOcean Spaces credentials, SMTP settings
-- **Optional (With warnings):** PINECONE_API_KEY (AI features degraded if missing)
+- **Optional (AI/RAG):** GEMINI_API_KEY (and optional model overrides)
 
 ## Rate Limiting
 
-Rate limiting prevents abuse of sensitive endpoints using **@upstash/ratelimit**.
-
-### Rate Limit Presets
-
-| Endpoint | Limit | Window |
-|----------|-------|--------|
-| Chat/AI | 50 requests | 24 hours |
-| Event Registration | 10 attempts | 1 hour |
-| File Uploads | 5 uploads | 1 hour |
-| Offline Sync | 20 operations | 1 hour |
-| Admin CSV Import | 2 imports | 1 hour |
+Rate limiting prevents abuse of sensitive endpoints using the in-memory limiter in `src/lib/rate-limit.ts` (with periodic expired-entry pruning and a max map size cap), suitable for a single-instance ~300-participant event.
 
 ### Implementation
 
-**Fallback Strategy:**
-- **Production:** Upstash Redis distributed rate limiting
-- **Development:** In-memory rate limiting (no Redis required)
-
-**Configuration:**
-```typescript
-const chatLimiter = createRateLimiter({
-  windowMs: 24 * 60 * 60 * 1000, // 24 hours
-  maxRequests: 50,
-  keyPrefix: "api:chat",
-});
-```
-
-**Response Headers:**
-```
-x-ratelimit-limit: 50
-x-ratelimit-remaining: 49
-retry-after: 3600
-```
+- Auth/registration limits apply to mutations (`POST`, etc.) with campus-NAT-safe thresholds (60 req / 15 min per IP).
+- `/api/chat` is publicly accessible for event questions and rate-limited (20 req / min per IP in the route handler).
 
 ## Input Validation
 
@@ -213,9 +186,8 @@ DATABASE_URL=postgresql://user:pass@host/db?pgbouncer=true&connection_limit=10&p
 ### Production Checklist
 
 - [ ] `NODE_ENV=production` set
-- [ ] `SESSION_SECRET` strong (32+ chars) and secret
-- [ ] Database connection pooling enabled
-- [ ] Redis/Upstash configured for distributed rate limiting
+- [ ] `SESSION_SECRET` / `AUTH_SECRET` strong (32+ chars) and secret
+- [ ] `pgvector` extension enabled and `prisma/sql/rag_init.sql` applied
 - [ ] HTTPS enforced at reverse proxy
 - [ ] CORS properly configured if serving API separately
 - [ ] Regular backups of PostgreSQL database
@@ -260,5 +232,4 @@ DATABASE_URL=postgresql://user:pass@host/db?pgbouncer=true&connection_limit=10&p
 
 - [Auth.js Documentation](https://authjs.dev)
 - [Zod Validation](https://zod.dev)
-- [Upstash Rate Limiting](https://upstash.com/docs/redis/features/ratelimiting)
 - [OWASP Top 10](https://owasp.org/www-project-top-ten/)

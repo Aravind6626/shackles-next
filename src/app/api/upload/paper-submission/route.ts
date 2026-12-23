@@ -1,17 +1,24 @@
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { revalidatePath } from "next/cache";
 import { getStorageProvider, shouldUseDigitalOcean, shouldUseLocal } from "@/lib/storage-provider";
-import { createSpacesSignedGetUrl, uploadToSpaces } from "@/lib/digitalocean/spaces";
-import { promises as fs } from "fs";
-import path from "path";
+import { uploadToSpaces } from "@/lib/digitalocean/spaces";
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/auth";
-import { revalidatePath } from "next/cache";
 import { createRateLimiter, getClientIdentifier } from "@/lib/rate-limit";
 
-const ALLOWED_EXTENSIONS = ["pdf", "doc", "docx", "ppt", "pptx"];
+const paperUploadRateLimiter = createRateLimiter({
+  maxRequests: 5,
+  windowMs: 60 * 1000,
+  keyPrefix: "api:upload:paper-submission",
+});
 
-const MIME_TYPES: Record<string, string> = {
+const ALLOWED_EXTENSIONS = ["pdf", "doc", "docx", "ppt", "pptx"] as const;
+type AllowedExt = (typeof ALLOWED_EXTENSIONS)[number];
+
+const MIME_TYPES: Record<AllowedExt, string> = {
   pdf: "application/pdf",
   doc: "application/msword",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -19,42 +26,49 @@ const MIME_TYPES: Record<string, string> = {
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
 
-function inferExtension(file: File) {
-  const type = file.type?.toLowerCase() || "";
-  if (type.includes("pdf")) return "pdf";
-  if (type.includes("word") || type.includes("msword")) return "doc";
-  if (type.includes("officedocument.wordprocessingml")) return "docx";
-  if (type.includes("powerpoint") || type.includes("vnd.ms-powerpoint")) return "ppt";
-  if (type.includes("officedocument.presentationml")) return "pptx";
+function detectExtensionFromFilename(fileName: string): AllowedExt | null {
+  const ext = fileName.toLowerCase().split(".").pop() || "";
+  return (ALLOWED_EXTENSIONS as readonly string[]).includes(ext) ? (ext as AllowedExt) : null;
+}
 
-  const name = file.name?.toLowerCase() || "";
-  const ext = name.split(".").pop();
-  if (ext && ALLOWED_EXTENSIONS.includes(ext)) {
-    return ext;
+function matchesDocumentMagicBytes(buffer: Buffer, ext: AllowedExt): boolean {
+  if (buffer.length < 8) return false;
+  if (ext === "pdf") {
+    return buffer.subarray(0, 5).toString("ascii") === "%PDF-";
   }
-  return "pdf";
+  if (ext === "doc" || ext === "ppt") {
+    // OLE2 Compound File Binary Format: D0 CF 11 E0 A1 B1 1A E1
+    return (
+      buffer[0] === 0xd0 &&
+      buffer[1] === 0xcf &&
+      buffer[2] === 0x11 &&
+      buffer[3] === 0xe0 &&
+      buffer[4] === 0xa1 &&
+      buffer[5] === 0xb1 &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0xe1
+    );
+  }
+  // docx / pptx are ZIP archives: PK\x03\x04
+  return buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04;
 }
 
 export async function POST(request: Request) {
   try {
-    // Rate Limiting
-    const identifier = getClientIdentifier(request);
-    const ratelimit = createRateLimiter({ maxRequests: 5, windowMs: 60000 }); // 5 uploads per minute
-    if (ratelimit) {
-      const { success } = await ratelimit.limit(`upload_paper:${identifier}`);
-      if (!success) {
-        return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
-      }
-    }
-
     const session = await auth();
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     }
 
+    const identifier = getClientIdentifier(request);
+    const { success } = await paperUploadRateLimiter.limit(`${session.user.id}:${identifier}`);
+    if (!success) {
+      return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
+    }
+
     const formData = await request.formData();
     const file = formData.get("file");
-    const type = formData.get("type"); // "abstract" | "presentation"
+    const type = formData.get("type");
     const teamId = formData.get("teamId");
     const eventId = formData.get("eventId");
 
@@ -63,26 +77,37 @@ export async function POST(request: Request) {
     }
 
     const fileType = String(type);
-    const strTeamId = String(teamId);
-    const strEventId = String(eventId);
+    const strTeamId = String(teamId).trim();
+    const strEventId = String(eventId).trim();
 
     if (fileType !== "abstract" && fileType !== "presentation") {
       return NextResponse.json({ error: "Invalid type. Must be 'abstract' or 'presentation'." }, { status: 400 });
     }
 
-    // Enforce size limits
-    const maxLimit = fileType === "abstract" ? 10 * 1024 * 1024 : 30 * 1024 * 1024; // 10MB or 30MB
-    if (file.size > maxLimit) {
-      return NextResponse.json({ error: `File too large. Max size: ${fileType === "abstract" ? "10MB" : "30MB"}.` }, { status: 400 });
+    const maxLimit = fileType === "abstract" ? 10 * 1024 * 1024 : 30 * 1024 * 1024;
+    if (file.size === 0 || file.size > maxLimit) {
+      return NextResponse.json(
+        { error: `File size must be between 1 byte and ${fileType === "abstract" ? "10MB" : "30MB"}.` },
+        { status: 400 }
+      );
     }
 
-    // Verify file extension
-    const extension = inferExtension(file);
-    if (!ALLOWED_EXTENSIONS.includes(extension)) {
-      return NextResponse.json({ error: "Invalid file type. Only PDF, Word, and PowerPoint files are allowed." }, { status: 400 });
+    const extension = detectExtensionFromFilename(file.name || "");
+    if (!extension) {
+      return NextResponse.json(
+        { error: "Invalid file type. Only PDF, DOC, DOCX, PPT, and PPTX files are allowed." },
+        { status: 400 }
+      );
     }
 
-    // Fetch team & submission record to authorize
+    const bytes = Buffer.from(await file.arrayBuffer());
+    if (!matchesDocumentMagicBytes(bytes, extension)) {
+      return NextResponse.json(
+        { error: "File content does not match the declared document format." },
+        { status: 400 }
+      );
+    }
+
     const team = await prisma.team.findUnique({
       where: { id: strTeamId },
       include: {
@@ -99,12 +124,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid event or event doesn't require document submission." }, { status: 400 });
     }
 
-    // Authorize: Only team leader can submit
     if (team.leaderUserId !== session.user.id) {
       return NextResponse.json({ error: "Only the team leader is authorized to upload files." }, { status: 403 });
     }
 
-    // Check deadlines
     const now = new Date();
     if (fileType === "abstract") {
       const abstractDeadline = team.paperSubmission?.abstractDeadline || team.event.submissionDeadline;
@@ -112,7 +135,6 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Submission deadline has passed for abstracts." }, { status: 400 });
       }
     } else {
-      // Presentation check
       if (team.paperSubmission?.selectionStatus !== "SELECTED") {
         return NextResponse.json({ error: "Your team must be SELECTED to upload the presentation." }, { status: 400 });
       }
@@ -122,48 +144,47 @@ export async function POST(request: Request) {
       }
     }
 
-    // Set file naming & paths
-    const proofFilename = `${fileType}_${randomUUID()}.${extension}`;
-    const storagePath = `paper-submissions/${strEventId}/${strTeamId}/${proofFilename}`;
-    const bytes = Buffer.from(await file.arrayBuffer());
+    const filename = `${fileType}_${randomUUID()}.${extension}`;
+    const relativeWithinBucket = `${strEventId}/${strTeamId}/${filename}`;
+    const storagePath = `paper-submissions/${relativeWithinBucket}`;
     const storageProvider = getStorageProvider();
 
-    let fullUrl = "";
+    let storedReference = "";
     if (shouldUseLocal(storageProvider)) {
-      const storageDir = path.join(process.cwd(), "storage", "uploads", "paper-submissions", strEventId, strTeamId);
-      const filePath = path.join(storageDir, proofFilename);
+      const storageRoot = path.resolve(process.cwd(), "storage", "uploads", "paper-submissions");
+      const fileDir = path.resolve(storageRoot, strEventId, strTeamId);
+      const filePath = path.resolve(fileDir, filename);
 
-      await fs.mkdir(storageDir, { recursive: true });
+      if (!filePath.startsWith(storageRoot + path.sep)) {
+        return NextResponse.json({ error: "Invalid file path." }, { status: 400 });
+      }
+
+      await fs.mkdir(fileDir, { recursive: true });
       await fs.writeFile(filePath, bytes);
-
-      fullUrl = `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/api/files/paper-submission/${storagePath}`;
+      storedReference = `/api/files/paper-submission/${relativeWithinBucket}`;
     } else if (shouldUseDigitalOcean(storageProvider)) {
       await uploadToSpaces({
         key: storagePath,
         body: bytes,
-        contentType: MIME_TYPES[extension] || "application/octet-stream",
+        contentType: MIME_TYPES[extension],
         upsert: true,
       });
-
-      // Instead of generating and storing a 7-day presigned URL, we save the relative object key.
-      // This allows the application to generate fresh presigned URLs on-the-fly at read time.
-      fullUrl = storagePath;
+      storedReference = storagePath;
     } else {
       return NextResponse.json({ error: "Unsupported storage provider configuration." }, { status: 500 });
     }
 
-    // Update PaperSubmission record in DB
     if (fileType === "abstract") {
       await prisma.paperSubmission.upsert({
         where: { teamId: strTeamId },
         update: {
-          abstractUrl: fullUrl,
+          abstractUrl: storedReference,
           abstractSubmittedAt: new Date(),
         },
         create: {
           teamId: strTeamId,
           eventId: strEventId,
-          abstractUrl: fullUrl,
+          abstractUrl: storedReference,
           abstractSubmittedAt: new Date(),
         },
       });
@@ -171,19 +192,18 @@ export async function POST(request: Request) {
       await prisma.paperSubmission.update({
         where: { teamId: strTeamId },
         data: {
-          presentationUrl: fullUrl,
+          presentationUrl: storedReference,
           presentationSubmittedAt: new Date(),
         },
       });
     }
 
-    // Revalidate paths
     revalidatePath("/userDashboard");
     revalidatePath(`/admin/paper-submissions/${strEventId}`);
 
     return NextResponse.json({
       success: true,
-      url: fullUrl,
+      url: storedReference,
     });
   } catch (error) {
     console.error("[paper-submission upload] Unhandled error:", error);

@@ -79,7 +79,7 @@ export function buildAbstractUploadRequestEmail(data: AbstractUploadRequestEmail
 
         <!-- Footer -->
         <tr><td style="padding:16px 36px;border-top:1px solid #2a2a3a;text-align:center;">
-          <p style="margin:0;font-size:12px;color:#555;">— Team Titanium &nbsp;·&nbsp; Rajalakshmi Engineering College</p>
+          <p style="margin:0;font-size:12px;color:#555;">— Team Shackles Symposium</p>
           <p style="margin:4px 0 0;font-size:11px;color:#444;">This is an automated email. Please do not reply.</p>
         </td></tr>
 

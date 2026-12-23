@@ -182,8 +182,6 @@ export async function createTeam(input: {
       name: { equals: normalizeName(input.eventName), mode: "insensitive" },
       year: activeYear,
       isActive: true,
-      isArchived: false,
-      isTemplate: false,
     },
     select: { id: true, category: true, participationMode: true, maxTeams: true, maxParticipants: true },
   });
@@ -282,8 +280,6 @@ export async function joinTeamByCode(input: {
       name: { equals: normalizeName(input.eventName), mode: "insensitive" },
       year: activeYear,
       isActive: true,
-      isArchived: false,
-      isTemplate: false,
     },
     select: { id: true, category: true, participationMode: true, teamMaxSize: true, maxParticipants: true },
   });
@@ -495,7 +491,6 @@ export async function markUserAttendanceOnSpot(input: {
       name: { equals: normalizeName(input.eventName), mode: "insensitive" },
       year: activeYear,
       isActive: true,
-      isArchived: false,
     },
     select: { id: true, name: true, participationMode: true, teamMaxSize: true },
   });
@@ -646,8 +641,6 @@ export async function addMemberToTeamEvent(input: {
       name: { equals: normalizeName(input.eventName), mode: "insensitive" },
       year: activeYear,
       isActive: true,
-      isArchived: false,
-      isTemplate: false,
     },
     select: {
       id: true,
@@ -869,8 +862,6 @@ export async function bulkRegisterTeamByShacklesIds(input: {
       name: { equals: normalizeName(input.eventName), mode: "insensitive" },
       year: activeYear,
       isActive: true,
-      isArchived: false,
-      isTemplate: false,
     },
     select: {
       id: true,
@@ -1141,8 +1132,6 @@ export async function completeExistingTeamRegistration(input: {
       name: { equals: normalizeName(input.eventName), mode: "insensitive" },
       year: activeYear,
       isActive: true,
-      isArchived: false,
-      isTemplate: false,
     },
   });
   if (!event) return { success: false, reason: "EVENT_NOT_FOUND", error: "Event not found." };

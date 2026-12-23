@@ -1,21 +1,18 @@
 import type { MetadataRoute } from "next";
-import { getActiveYear, getActiveThemeKey } from "@/lib/edition";
-import { resolveThemeConfig } from "@/lib/theme-registry";
+import { getActiveYear } from "@/lib/edition";
 
 export default function manifest(): MetadataRoute.Manifest {
   const year = getActiveYear();
-  const theme = resolveThemeConfig(getActiveThemeKey());
-  const version = `${year}-${theme.key}`;
 
   return {
-    id: `/manifest-${version}`,
+    id: `/manifest-${year}`,
     name: `Shackles ${year}`,
     short_name: "Shackles",
-    description: `${theme.description} ${year} edition.`,
-    start_url: `/?edition=${encodeURIComponent(version)}`,
+    description: `Official registration portal for Shackles Symposium ${year}.`,
+    start_url: "/",
     display: "standalone",
-    background_color: theme.backgroundColor,
-    theme_color: theme.themeColor,
+    background_color: "#f9fafb",
+    theme_color: "#111827",
     icons: [
       {
         src: "/pwa-icon.svg",

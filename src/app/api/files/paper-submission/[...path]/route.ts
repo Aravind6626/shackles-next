@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { auth } from "@/auth";
-import { promises as fs } from "fs";
-import path from "path";
 import { prisma } from "@/lib/prisma";
 
 const MIME_TYPES: Record<string, string> = {
@@ -10,75 +10,79 @@ const MIME_TYPES: Record<string, string> = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ppt: "application/vnd.ms-powerpoint",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  webp: "image/webp",
 };
 
 /**
  * GET /api/files/paper-submission/[...path]
- * Serves paper submission files (abstracts/presentations) from private storage with authentication and access control.
+ * Serves paper submission files with team-member or event-assigned staff authorization.
  */
 export async function GET(
-  request: NextRequest,
+  _request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
 ) {
   try {
-    const resolvedParams = await params;
-    const segments: string[] = resolvedParams.path;
+    const { path: rawSegments } = await params;
 
-    // 1. Authentication check
     const session = await auth();
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     }
 
-    if (!segments || segments.length < 3) {
+    // Tolerate legacy doubled `paper-submissions/` prefix.
+    const segments =
+      rawSegments?.[0] === "paper-submissions" ? rawSegments.slice(1) : rawSegments;
+
+    if (!segments || segments.length !== 3) {
       return NextResponse.json({ error: "Invalid file path." }, { status: 400 });
     }
 
-    const [eventId, teamId, filename] = segments;
+    const [eventId, teamId] = segments;
 
-    // 2. Validate path segments — prevent path traversal
     const hasTraversal = segments.some(
-      (seg) => seg === ".." || seg === "." || seg.includes("/") || seg.includes("\\")
+      (seg) => !seg || seg === ".." || seg === "." || seg.includes("/") || seg.includes("\\")
     );
     if (hasTraversal) {
       return NextResponse.json({ error: "Invalid file path." }, { status: 400 });
     }
 
-    // 3. Authorization Check
     const userRole = session.user.role;
-    const isStaff = userRole === "ADMIN" || userRole === "COORDINATOR" || userRole === "VOLUNTEER";
-
-    if (!isStaff) {
-      // Check if user is a member of the team
+    if (userRole === "ADMIN") {
+      // Allowed
+    } else if (userRole === "COORDINATOR" || userRole === "VOLUNTEER") {
+      // Must be assigned to this specific event.
+      const assignment = await prisma.eventStaffAssignment.findFirst({
+        where: {
+          eventId,
+          userId: session.user.id,
+          staffRole: userRole === "COORDINATOR" ? "COORDINATOR" : "VOLUNTEER",
+        },
+        select: { id: true },
+      });
+      if (!assignment) {
+        return NextResponse.json({ error: "Unauthorized access to this event's file." }, { status: 403 });
+      }
+    } else {
       const registration = await prisma.eventRegistration.findUnique({
         where: {
           userId_eventId: {
             userId: session.user.id,
-            eventId: eventId,
+            eventId,
           },
         },
         select: { teamId: true },
       });
-
       if (!registration || registration.teamId !== teamId) {
         return NextResponse.json({ error: "Unauthorized access to this file." }, { status: 403 });
       }
     }
 
-    // 4. Build the absolute path and verify it's inside the storage directory
-    const storageRoot = path.join(process.cwd(), "storage", "uploads", "paper-submissions");
-    const filePath = path.join(storageRoot, ...segments);
-    const resolved = path.resolve(filePath);
+    const storageRoot = path.resolve(process.cwd(), "storage", "uploads", "paper-submissions");
+    const resolved = path.resolve(storageRoot, ...segments);
 
-    if (!resolved.startsWith(path.resolve(storageRoot))) {
+    if (!resolved.startsWith(storageRoot + path.sep)) {
       return NextResponse.json({ error: "Invalid file path." }, { status: 400 });
     }
 
-    // 5. Read and serve the file
     const fileBuffer = await fs.readFile(resolved);
     const ext = path.extname(resolved).replace(".", "").toLowerCase();
     const contentType = MIME_TYPES[ext] || "application/octet-stream";
@@ -87,11 +91,12 @@ export async function GET(
       status: 200,
       headers: {
         "Content-Type": contentType,
+        "Content-Disposition": "attachment",
         "Cache-Control": "private, max-age=3600",
         "X-Content-Type-Options": "nosniff",
       },
     });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ error: "File not found." }, { status: 404 });
   }
 }

@@ -1,9 +1,19 @@
 import { createSpacesSignedGetUrl } from "@/lib/digitalocean/spaces";
 import { getStorageProvider, shouldUseDigitalOcean, shouldUseLocal } from "@/lib/storage-provider";
 
-async function createSignedUrl(bucket: string, path: string, expiresIn = 300) {
+const LOCAL_ROUTE_BY_BUCKET: Record<string, string> = {
+  "payment-proofs": "/api/files/payment-proof",
+  "qr-codes": "/api/files/qr-code",
+};
+
+function stripBucketPrefix(bucket: string, rawPath: string): string {
+  const clean = rawPath.replace(/^\/+/, "");
+  return clean.startsWith(`${bucket}/`) ? clean.slice(bucket.length + 1) : clean;
+}
+
+async function createSignedUrl(bucket: string, rawPath: string, expiresIn = 300) {
   try {
-    const normalizedPath = path.trim();
+    const normalizedPath = rawPath.trim();
     if (!normalizedPath) return null;
 
     const storageProvider = getStorageProvider();
@@ -12,32 +22,32 @@ async function createSignedUrl(bucket: string, path: string, expiresIn = 300) {
       if (shouldUseDigitalOcean(storageProvider)) {
         try {
           const parsed = new URL(normalizedPath);
-          let key = decodeURIComponent(parsed.pathname || "").replace(/^\/+/, "");
-          if (key.startsWith(`${bucket}/`)) {
-            key = key.slice(`${bucket}/`.length);
-          }
+          const key = stripBucketPrefix(bucket, decodeURIComponent(parsed.pathname || ""));
           if (key) {
-            return createSpacesSignedGetUrl(`${bucket}/${key}`.replace(`${bucket}/${bucket}/`, `${bucket}/`), expiresIn);
+            return createSpacesSignedGetUrl(`${bucket}/${key}`, expiresIn);
           }
         } catch {
-          return normalizedPath;
+          return null;
         }
       }
       return normalizedPath;
     }
 
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-    if (normalizedPath.startsWith("/")) {
+    if (normalizedPath.startsWith("/api/")) {
       return `${appUrl}${normalizedPath}`;
     }
 
+    const relativeWithinBucket = stripBucketPrefix(bucket, normalizedPath);
+
     if (shouldUseLocal(storageProvider)) {
-      return `${appUrl}/uploads/${bucket}/${normalizedPath}`;
+      const localRoute = LOCAL_ROUTE_BY_BUCKET[bucket];
+      if (!localRoute) return null;
+      return `${appUrl}${localRoute}/${relativeWithinBucket}`;
     }
 
     if (shouldUseDigitalOcean(storageProvider)) {
-      const key = normalizedPath.startsWith(`${bucket}/`) ? normalizedPath : `${bucket}/${normalizedPath}`;
-      return createSpacesSignedGetUrl(key, expiresIn);
+      return createSpacesSignedGetUrl(`${bucket}/${relativeWithinBucket}`, expiresIn);
     }
 
     return null;

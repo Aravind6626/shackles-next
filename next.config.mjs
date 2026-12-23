@@ -1,6 +1,5 @@
 // next.config.mjs
 import { createRequire } from "node:module";
-import withPWAInit from "@ducanh2912/next-pwa";
 
 const require = createRequire(import.meta.url);
 const { withSentryConfig } = require("@sentry/nextjs");
@@ -71,7 +70,7 @@ const nextConfig = {
   productionBrowserSourceMaps: false,
 
   // 2. Server Packages
-  serverExternalPackages: ["sharp", "pdfkit", "bullmq", "ioredis"],
+  serverExternalPackages: ["sharp", "pdfkit"],
 
   // 3. Webpack Configuration
   webpack: (config) => {
@@ -115,7 +114,7 @@ const nextConfig = {
       `img-src 'self' data: blob: ${imgSrcHosts} https://*.digitaloceanspaces.com`,
       "font-src 'self' https://fonts.gstatic.com",
       // Allow XHR/WebSocket/fetch to these origins (DO Spaces + QR API, etc.)
-      "connect-src 'self' blob: https://api.qrserver.com https://*.googleapis.com https://*.upstash.io https://*.digitaloceanspaces.com https://sgp1.digitaloceanspaces.com https://fastly.jsdelivr.net https://*.sentry.io",
+      "connect-src 'self' blob: https://api.qrserver.com https://*.googleapis.com https://*.digitaloceanspaces.com https://sgp1.digitaloceanspaces.com https://fastly.jsdelivr.net https://*.sentry.io",
       "media-src 'self' data:",
       "frame-src 'self' https://www.google.com",
       "worker-src 'self'",
@@ -152,19 +151,9 @@ const nextConfig = {
   turbopack: {},
 };
 
-// 6. PWA Wrapper
-const withPWA = withPWAInit({
-  dest: "public",
-  disable: process.env.NODE_ENV === "development",
-  register: true,
-  skipWaiting: true,
-});
-
-const configWithPWA = withPWA(nextConfig);
-
-// 7. Sentry Wrapper
+// 6. Sentry Wrapper
 export default typeof withSentryConfig === "function"
-    ? withSentryConfig(configWithPWA, {
+    ? withSentryConfig(nextConfig, {
       // For all available options, see:
       // https://github.com/getsentry/sentry-webpack-plugin#options
 
@@ -197,4 +186,4 @@ export default typeof withSentryConfig === "function"
       // Automatically tree-shake Sentry logger statements to reduce bundle size
       disableLogger: true,
     })
-    : configWithPWA;
+    : nextConfig;

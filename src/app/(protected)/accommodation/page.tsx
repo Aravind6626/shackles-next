@@ -40,6 +40,5 @@ export default async function AccommodationPage() {
     );
   }
 
-  // 4. Pass the userId to the Client Component
-  return <AccommodationForm userId={session.userId as string} />;
+  return <AccommodationForm />;
 }

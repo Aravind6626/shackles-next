@@ -25,7 +25,7 @@ const coreRequiredSchema = z.object({
     .describe("Frontend application URL"),
 });
 
-// Yearly control variables (production required)
+// Event edition control variables
 const yearlySchema = z.object({
   ACTIVE_YEAR: z
     .string()
@@ -35,10 +35,6 @@ const yearlySchema = z.object({
     })
     .describe("Active event year")
     .optional(),
-  ACTIVE_THEME_KEY: z
-    .string()
-    .optional()
-    .describe("Active theme identifier"),
   ACTIVE_PUBLIC_DOMAIN: z
     .string()
     .optional()
@@ -73,8 +69,13 @@ const smtpSchema = z.object({
   SMTP_PASS: z.string().optional(),
 });
 
-// AI/ML features
+// AI / RAG features (Gemini)
 const aiSchema = z.object({
+  GEMINI_API_KEY: z.string().min(1).optional(),
+  GEMINI_EMBED_MODEL: z.string().min(1).optional(),
+  GEMINI_DECISION_MODEL: z.string().min(1).optional(),
+  GEMINI_LITE_MODEL: z.string().min(1).optional(),
+  GEMINI_FLASH_MODEL: z.string().min(1).optional(),
 });
 
 // Feature flags
@@ -128,7 +129,6 @@ export function validateAndGetEnv(): ValidatedEnv {
       STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
       NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
       ACTIVE_YEAR: process.env.ACTIVE_YEAR,
-      ACTIVE_THEME_KEY: process.env.ACTIVE_THEME_KEY,
       ACTIVE_PUBLIC_DOMAIN: process.env.ACTIVE_PUBLIC_DOMAIN,
       DO_SPACES_REGION: process.env.DO_SPACES_REGION,
       DO_SPACES_BUCKET: process.env.DO_SPACES_BUCKET,
@@ -141,6 +141,11 @@ export function validateAndGetEnv(): ValidatedEnv {
       SMTP_SECURE: process.env.SMTP_SECURE,
       SMTP_USER: process.env.SMTP_USER,
       SMTP_PASS: process.env.SMTP_PASS,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      GEMINI_EMBED_MODEL: process.env.GEMINI_EMBED_MODEL,
+      GEMINI_DECISION_MODEL: process.env.GEMINI_DECISION_MODEL,
+      GEMINI_LITE_MODEL: process.env.GEMINI_LITE_MODEL,
+      GEMINI_FLASH_MODEL: process.env.GEMINI_FLASH_MODEL,
       ENABLE_SCANNER_BULK_TEAM_FLOW: process.env.ENABLE_SCANNER_BULK_TEAM_FLOW,
       PLAYWRIGHT_DATABASE_URL: process.env.PLAYWRIGHT_DATABASE_URL,
       PLAYWRIGHT_SESSION_SECRET: process.env.PLAYWRIGHT_SESSION_SECRET,
@@ -154,7 +159,6 @@ export function validateAndGetEnv(): ValidatedEnv {
     if (process.env.NODE_ENV === "production") {
       const productionRequired = z.object({
         ACTIVE_YEAR: z.string().min(1, "ACTIVE_YEAR required in production"),
-        ACTIVE_THEME_KEY: z.string().min(1, "ACTIVE_THEME_KEY required in production"),
         ACTIVE_PUBLIC_DOMAIN: z.string().min(1, "ACTIVE_PUBLIC_DOMAIN required in production"),
       });
       productionRequired.parse(envData);

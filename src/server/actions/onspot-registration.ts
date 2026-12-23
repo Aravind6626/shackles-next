@@ -16,29 +16,15 @@ type OnSpotListFilters = {
 };
 
 export async function approveOnSpotPayment(input: { userId: string; deviceId?: string; note?: string }) {
-	return executeSafeAction({ roles: [Role.ADMIN] }, async (session) => {
-		const payment = await prisma.payment.findUnique({
-			where: { userId: input.userId },
-			select: { id: true, captureSource: true },
+	return executeSafeAction({ roles: [Role.ADMIN] }, async () => {
+		const result = await verifyUserPayment(input.userId, 'APPROVE', {
+			expectedCaptureSource: PaymentCaptureSource.ON_SPOT,
+			deviceId: input.deviceId?.slice(0, 120),
+			note: input.note?.slice(0, 500),
 		});
-
-		if (!payment || payment.captureSource !== PaymentCaptureSource.ON_SPOT) {
-			throw new Error('On-spot payment record not found.');
-		}
-
-		const result = await verifyUserPayment(input.userId, 'APPROVE');
 		if (!result.success) {
 			throw new Error(result.error || 'Unable to approve payment.');
 		}
-
-		await prisma.payment.update({
-			where: { userId: input.userId },
-			data: {
-				verifiedBy: session.userId,
-				verificationDeviceId: input.deviceId || null,
-				verificationNote: input.note || null,
-			},
-		});
 
 		revalidatePath('/admin/onspot-registration');
 		return { success: true };
@@ -46,29 +32,15 @@ export async function approveOnSpotPayment(input: { userId: string; deviceId?: s
 }
 
 export async function rejectOnSpotPayment(input: { userId: string; reason?: string; note?: string }) {
-	return executeSafeAction({ roles: [Role.ADMIN] }, async (session) => {
-		const payment = await prisma.payment.findUnique({
-			where: { userId: input.userId },
-			select: { id: true, captureSource: true },
+	return executeSafeAction({ roles: [Role.ADMIN] }, async () => {
+		const result = await verifyUserPayment(input.userId, 'REJECT', {
+			expectedCaptureSource: PaymentCaptureSource.ON_SPOT,
+			reason: input.reason?.slice(0, 300),
+			note: input.note?.slice(0, 500),
 		});
-
-		if (!payment || payment.captureSource !== PaymentCaptureSource.ON_SPOT) {
-			throw new Error('On-spot payment record not found.');
-		}
-
-		const result = await verifyUserPayment(input.userId, 'REJECT');
 		if (!result.success) {
 			throw new Error(result.error || 'Unable to reject payment.');
 		}
-
-		await prisma.payment.update({
-			where: { userId: input.userId },
-			data: {
-				rejectionReason: input.reason || null,
-				verificationNote: input.note || null,
-				verifiedBy: session.userId,
-			},
-		});
 
 		revalidatePath('/admin/onspot-registration');
 		return { success: true };

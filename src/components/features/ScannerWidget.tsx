@@ -25,7 +25,6 @@ export default function ScannerWidget({ eventId, stationId = "WEB_SCANNER" }: { 
   const [operationType, setOperationType] = useState<"ATTENDANCE" | "KIT">("ATTENDANCE");
   const operationTypeRef = useRef<"ATTENDANCE" | "KIT">("ATTENDANCE");
   const [feedback, setFeedback] = useState<FeedbackState>({ type: "idle", message: "AWAITING INPUT..." });
-  const [isSyncing, setIsSyncing] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
 
   // Superadmin interactive state
@@ -44,15 +43,6 @@ export default function ScannerWidget({ eventId, stationId = "WEB_SCANNER" }: { 
   useEffect(() => {
     operationTypeRef.current = operationType;
   }, [operationType]);
-
-  useEffect(() => {
-    const sse = new EventSource("/api/live-sync");
-    sse.onmessage = () => {
-      setIsSyncing(true);
-      setTimeout(() => setIsSyncing(false), 1000);
-    };
-    return () => sse.close();
-  }, []);
 
   const resetAll = useCallback(() => {
     setParticipantDetails(null);
@@ -230,8 +220,8 @@ export default function ScannerWidget({ eventId, stationId = "WEB_SCANNER" }: { 
           <span className="text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">SCAN TERMINAL</span>
         </div>
         <div className="flex items-center gap-2">
-          <div className={`w-1.5 h-1.5 rounded-full transition-all duration-300 ${isSyncing ? "bg-emerald-400 shadow-[0_0_10px_#10b981]" : "bg-slate-700"}`} />
-          <span className="text-[9px] font-bold text-slate-500 tracking-widest uppercase">Live</span>
+          <div className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+          <span className="text-[9px] font-bold text-slate-500 tracking-widest uppercase">Ready</span>
         </div>
       </div>
 

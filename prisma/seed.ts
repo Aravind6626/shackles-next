@@ -1,11 +1,11 @@
 /**
- * Main seed script — creates admin, staff users, events, and role permissions.
+ * Main seed script — creates admin, staff users, and initial events.
  * This is the default script run by `npx prisma db seed` / `npm run db:seed`.
  *
  * For bulk test-user seeding (50 mock users with payments), run separately:
  *   npm run db:seed:users          (see prisma/seed-users.ts)
  */
-import { Permission, PrismaClient, Role } from '@prisma/client'
+import { PrismaClient } from '@prisma/client'
 import { hash } from 'bcryptjs'
 
 const prisma = new PrismaClient()
@@ -13,40 +13,6 @@ const prisma = new PrismaClient()
 async function main() {
   const activeYear = Number(process.env.ACTIVE_YEAR) || new Date().getUTCFullYear()
   const password = await hash('admin123', 10) // Default password
-
-  const defaultRolePermissions: Array<{ role: Role; permissions: Permission[] }> = [
-    {
-      role: Role.ADMIN,
-      permissions: [
-        Permission.SCAN_ATTENDANCE,
-        Permission.SCAN_KIT,
-        Permission.ONSPOT_INDIVIDUAL_REG,
-        Permission.ONSPOT_TEAM_REG,
-        Permission.MANAGE_TEAMS,
-        Permission.MANAGE_SCORES,
-      ],
-    },
-    {
-      role: Role.COORDINATOR,
-      permissions: [
-        Permission.SCAN_ATTENDANCE,
-        Permission.SCAN_KIT,
-        Permission.ONSPOT_INDIVIDUAL_REG,
-        Permission.ONSPOT_TEAM_REG,
-        Permission.MANAGE_TEAMS,
-        Permission.MANAGE_SCORES,
-      ],
-    },
-    {
-      role: Role.VOLUNTEER,
-      permissions: [
-        Permission.SCAN_ATTENDANCE,
-        Permission.SCAN_KIT,
-        Permission.ONSPOT_INDIVIDUAL_REG,
-        Permission.ONSPOT_TEAM_REG,
-      ],
-    },
-  ]
 
   const admin = await prisma.user.upsert({
     where: { email: 'admin@shackles.com' },
@@ -105,23 +71,6 @@ async function main() {
 
   console.log('Staff users seeded:', { coordinator, volunteer })
 
-  await prisma.rolePermission.deleteMany({
-    where: {
-      role: {
-        in: defaultRolePermissions.map((item) => item.role),
-      },
-    },
-  })
-
-  await prisma.rolePermission.createMany({
-    data: defaultRolePermissions.flatMap((item) =>
-      item.permissions.map((permission) => ({ role: item.role, permission }))
-    ),
-    skipDuplicates: true,
-  })
-
-  console.log('Default role permissions seeded')
-
   // --- SEED EVENTS ---
   const events = [
     { name: "Paper Presentation", type: "TECHNICAL", category: 'EVENT' as const },
@@ -138,10 +87,7 @@ async function main() {
         type: evt.type,
         category: evt.category,
         trainerName: (evt as Record<string, unknown>).trainerName as string | undefined || null,
-        isTemplate: false,
-        isArchived: false,
         isActive: true, // Make active for easier testing
-        templateSourceId: null,
       },
       create: {
         name: evt.name,
@@ -150,10 +96,7 @@ async function main() {
         category: evt.category,
         trainerName: (evt as Record<string, unknown>).trainerName as string | undefined || null,
         date: new Date(),
-        isTemplate: false,
-        isArchived: false,
         isActive: true,
-        templateSourceId: null,
       },
     })
   }

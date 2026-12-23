@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { registerAccommodation } from "@/server/actions/accommodation";
 
-export default function AccommodationForm({ userId }: { userId: string }) {
+export default function AccommodationForm() {
 
   const [days, setDays] = useState<string[]>([]);
   const [accepted, setAccepted] = useState(false);
@@ -24,7 +24,7 @@ export default function AccommodationForm({ userId }: { userId: string }) {
     if (days.length === 0) return alert("Select at least one date.");
 
     setLoading(true);
-    const res = await registerAccommodation({ userId, days });
+    const res = await registerAccommodation({ days });
     setLoading(false);
 
     if (res.success) setSuccess(true);

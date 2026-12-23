@@ -5,8 +5,6 @@ import { executeSafeAction } from '@/lib/safe-action'
 import { getSession } from '@/lib/session'
 import { Permission, Role } from '@prisma/client'
 import { z } from 'zod'
-import { broadcastLeaderboardUpdate } from '@/lib/leaderboard-broadcast'
-import { valkeyConnection } from '@/lib/valkey'
 
 // Validation schemas
 const CreateMarkingCriteriaSchema = z.object({
@@ -578,14 +576,6 @@ export async function submitJudgeMarks(input: z.infer<typeof SubmitJudgeMarksSch
     const succeeded = results.filter(r => r.success).length
     const failed = results.length - succeeded
 
-    // Trigger real-time leaderboard update via SSE broadcast
-    if (succeeded > 0) {
-      // We don't await this to keep the action responsive
-      broadcastLeaderboardUpdate(eventId).catch(err => 
-        console.error('[LeaderboardBroadcast] Failed:', err)
-      );
-    }
-
     return {
       success: true,
       message: `Submitted marks for ${succeeded}/${results.length} teams`,
@@ -673,16 +663,6 @@ export async function getLeaderboardData(eventId: string) {
     return { success: false, error: 'Unauthorized to view leaderboard' }
   }
 
-  const cacheKey = `leaderboard:${eventId}`;
-  try {
-    const cachedData = await valkeyConnection.get(cacheKey);
-    if (cachedData) {
-      return { success: true, leaderboard: JSON.parse(cachedData) };
-    }
-  } catch (err) {
-    console.error('Valkey cache read error:', err);
-  }
-
   try {
     const criteria = await prisma.markingCriteria.findUnique({
       where: { eventId },
@@ -733,12 +713,6 @@ export async function getLeaderboardData(eventId: string) {
       teams: leaderboard,
       totalTeamsSubmitted: leaderboard.length,
     };
-
-    try {
-      await valkeyConnection.setex(cacheKey, 30, JSON.stringify(resultPayload));
-    } catch (err) {
-      console.error('Valkey cache write error:', err);
-    }
 
     return {
       success: true,

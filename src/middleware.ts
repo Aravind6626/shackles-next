@@ -5,32 +5,38 @@ import { authConfig } from "@/auth.config";
 import { createRateLimiter } from "@/lib/rate-limit";
 
 // ──────────────────────────────────────────────────────────────────────
-// Rate limiters — route-specific limits using the existing Upstash /
-// in-memory factory from lib/rate-limit.ts
+// Rate limiters — route-specific in-memory limits from lib/rate-limit.ts
 // ──────────────────────────────────────────────────────────────────────
 
-/** Auth routes (login, register, forgot-password): 10 req / 60 min per IP */
+/** Auth API mutations (POST): 60 req / 15 min per IP (campus NAT safe) */
 const authRateLimiter = createRateLimiter({
-  windowMs: 60 * 60 * 1000,
-  maxRequests: 10,
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 60,
   keyPrefix: "rl_auth",
 });
 
-/** Registration API: 10 req / 60 min per IP */
+/** Registration mutations (POST): 60 req / 15 min per IP (campus NAT safe) */
 const registrationRateLimiter = createRateLimiter({
-  windowMs: 60 * 60 * 1000,
-  maxRequests: 10,
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 60,
   keyPrefix: "rl_registration",
 });
 
-/** General API: 30 req / 60 sec per IP */
-const apiRateLimiter = createRateLimiter({
+/** AI Chat API: 30 req / min per IP */
+const chatRateLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   maxRequests: 30,
+  keyPrefix: "rl_chat",
+});
+
+/** General API: 120 req / 60 sec per IP */
+const apiRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 120,
   keyPrefix: "rl_api",
 });
 
-/** Public pages / fallback: 100 req / sec per IP (unchanged) */
+/** Public pages / fallback: 100 req / sec per IP */
 const globalRateLimiter = createRateLimiter({
   windowMs: 1000,
   maxRequests: 100,
@@ -50,27 +56,35 @@ function getClientIp(request: NextRequest): string {
   );
 }
 
-/** Pick the appropriate rate limiter based on the request path. */
-function selectRateLimiter(pathname: string) {
-  // Auth-related pages and API
-  if (
-    pathname.startsWith("/api/auth") ||
-    pathname.startsWith("/login") ||
-    pathname.startsWith("/register") ||
-    pathname.startsWith("/forgot-password") ||
-    pathname.startsWith("/reset-password")
-  ) {
-    return { limiter: authRateLimiter, limit: 10, label: "auth" };
+/** Pick the appropriate rate limiter based on the request path and method. */
+function selectRateLimiter(pathname: string, method: string) {
+  const isMutation = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+
+  // Public AI chat endpoint
+  if (pathname.startsWith("/api/chat") && isMutation) {
+    return { limiter: chatRateLimiter, limit: 30, label: "chat" };
   }
 
-  // On-spot registration
-  if (pathname.startsWith("/onspot-registration")) {
-    return { limiter: registrationRateLimiter, limit: 10, label: "registration" };
+  // Auth-related mutations (avoid locking out GET page views or /api/auth/session)
+  if (
+    isMutation &&
+    (pathname.startsWith("/api/auth") ||
+      pathname.startsWith("/login") ||
+      pathname.startsWith("/register") ||
+      pathname.startsWith("/forgot-password") ||
+      pathname.startsWith("/reset-password"))
+  ) {
+    return { limiter: authRateLimiter, limit: 60, label: "auth" };
+  }
+
+  // On-spot registration mutations
+  if (isMutation && pathname.startsWith("/onspot-registration")) {
+    return { limiter: registrationRateLimiter, limit: 60, label: "registration" };
   }
 
   // All other API routes
   if (pathname.startsWith("/api/")) {
-    return { limiter: apiRateLimiter, limit: 30, label: "api" };
+    return { limiter: apiRateLimiter, limit: 120, label: "api" };
   }
 
   // Public pages
@@ -116,7 +130,7 @@ export default auth(async function middleware(request) {
   const pathname = request.nextUrl.pathname;
 
   // ── Rate limiting ──────────────────────────────────────────────────
-  const { limiter, limit, label } = selectRateLimiter(pathname);
+  const { limiter, limit, label } = selectRateLimiter(pathname, request.method);
 
   if (limiter) {
     try {
@@ -126,7 +140,7 @@ export default auth(async function middleware(request) {
         return rateLimitResponse(limit, remaining, reset);
       }
     } catch {
-      // If rate-limiter fails (e.g. Redis down), fail open to avoid
+      // If rate-limiter fails unexpectedly, fail open to avoid
       // blocking all traffic.  The error will be captured by Sentry.
       console.error("[middleware] Rate limiter error, failing open");
     }

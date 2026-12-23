@@ -1,163 +1,136 @@
 'use server'
 
 import crypto from "crypto";
-import { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/prisma";
+import { PaymentCaptureSource, Prisma, Role } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { getStorageProvider, shouldUseDigitalOcean, shouldUseLocal } from "@/lib/storage-provider";
-import { uploadToSpaces } from "@/lib/digitalocean/spaces";
+import { prisma } from "@/lib/prisma";
 import { getActiveYear } from "@/lib/edition";
-import { promises as fs } from "fs";
-import path from "path";
+import { resolvePassConfig } from "@/lib/pricing";
 import { allocateShacklesId } from "@/server/services/shackles-id.service";
 import { runSerializableTransaction } from "@/server/services/transaction.service";
-import { encodeQrPayload } from "@/server/services/qr.service";
-import { Role } from "@prisma/client";
 import { executeSafeAction } from "@/lib/safe-action";
-import { enqueueQRGeneration } from "./jobs";
+import { generateAndDeliverParticipantQr } from "@/server/services/qr-image.service";
 
-type QrUploadResult = {
-  qrImageUrl: string | null;
-  qrPath?: string;
+export type VerifyPaymentMetadata = {
+  expectedCaptureSource?: PaymentCaptureSource;
+  deviceId?: string;
+  note?: string;
+  reason?: string;
 };
 
-async function generateQrImageBuffer(qrValue: string) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
-  const qrApiUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(qrValue)}`;
-  let response: Response;
-  try {
-    response = await fetch(qrApiUrl, {
-      cache: "no-store",
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timeout);
-  }
-
-  if (!response.ok) {
-    throw new Error("Failed to generate QR image");
-  }
-
-  return response.arrayBuffer();
-}
-
-async function uploadQrToStorage(
-  qrImageBuffer: ArrayBuffer,
-  shacklesId: string,
-  registrationType: string,
-  year: number
+export async function verifyUserPayment(
+  userId: string,
+  action: "APPROVE" | "REJECT",
+  metadata?: VerifyPaymentMetadata
 ) {
-  const now = new Date();
-  const month = String(now.getUTCMonth() + 1).padStart(2, "0");
-  const typeSegment = registrationType.toLowerCase();
-  const spacesKey = `qr-codes/${year}/${month}/${typeSegment}/${shacklesId}.png`;
-
-  const storageProvider = getStorageProvider();
-
-  if (shouldUseLocal(storageProvider)) {
-    // Local filesystem storage — stored outside public/ to require auth
-    const storageDir = path.join(process.cwd(), "storage", "qr-codes");
-    const fileDir = path.join(storageDir, year.toString(), month, typeSegment);
-    const filePath = path.join(fileDir, `${shacklesId}.png`);
-    
-    // Ensure directory exists
-    await fs.mkdir(fileDir, { recursive: true });
-    
-    // Write file
-    await fs.writeFile(filePath, Buffer.from(qrImageBuffer));
-    
-    // Return path for authenticated API route
-    const qrPath = `qr-codes/${year}/${month}/${typeSegment}/${shacklesId}.png`;
-    
-    return { qrPath };
-  } else if (shouldUseDigitalOcean(storageProvider)) {
-    await uploadToSpaces({
-      key: spacesKey,
-      body: Buffer.from(qrImageBuffer),
-      contentType: "image/png",
-      upsert: true,
-    });
-
-    return { qrPath: spacesKey };
-  } else {
-    throw new Error("Unsupported storage provider configuration.");
-  }
-}
-
-async function uploadQrImage(qrValue: string, shacklesId: string, registrationType: string): Promise<QrUploadResult> {
-  const qrImageBuffer = await generateQrImageBuffer(qrValue);
-  const uploadResult = await uploadQrToStorage(qrImageBuffer, shacklesId, registrationType, getActiveYear());
-
-  return {
-    qrImageUrl: null,
-    qrPath: uploadResult.qrPath,
-  };
-}
-
-export async function verifyUserPayment(userId: string, action: 'APPROVE' | 'REJECT') {
   return executeSafeAction({ roles: [Role.ADMIN] }, async (session) => {
-    if (action === 'REJECT') {
-      await prisma.payment.update({
-        where: { userId },
-        data: { 
-          status: 'REJECTED',
-          rejectedAt: new Date()
+    const activeYear = getActiveYear();
+
+    if (action === "REJECT") {
+      await runSerializableTransaction(prisma, async (tx) => {
+        const payment = await tx.payment.findUnique({
+          where: { userId },
+          select: { status: true, captureSource: true },
+        });
+        if (!payment) {
+          throw new Error("Payment record not found.");
         }
+        if (
+          metadata?.expectedCaptureSource &&
+          payment.captureSource !== metadata.expectedCaptureSource
+        ) {
+          throw new Error("Payment record source mismatch.");
+        }
+        if (payment.status !== "PENDING") {
+          throw new Error(`Payment is already ${payment.status} and cannot be rejected.`);
+        }
+
+        await tx.payment.update({
+          where: { userId },
+          data: {
+            status: "REJECTED",
+            rejectedAt: new Date(),
+            verifiedBy: session.userId,
+            rejectionReason: metadata?.reason || null,
+            verificationNote: metadata?.note || null,
+          },
+        });
       });
     } else {
-      // 1. Fetch the user to check their Registration Type
-      const user = await prisma.user.findUnique({
-        where: { id: userId },
-        select: {
-          id: true,
-          registrationType: true,
-          onSpotProfile: {
-            select: { id: true },
-          },
-          payment: {
-            select: { captureSource: true },
-          },
-        },
-      });
-      if (!user) throw new Error("User not found");
-
-      const isOnSpotParticipant =
-        user.payment?.captureSource === 'ON_SPOT' || Boolean(user.onSpotProfile);
-      const sequenceStart = isOnSpotParticipant ? 500 : 1;
-
-      const activeYear = getActiveYear();
-
       const maxRetries = 5;
-      let approved = false;
+      let qrUploadContext: {
+        userId: string;
+        shacklesId: string;
+        qrToken: string;
+        registrationType: string;
+      } | null = null;
 
-      for (let attempt = 0; attempt < maxRetries && !approved; attempt += 1) { 
-        const qrToken = crypto.randomBytes(32).toString('hex');
+      for (let attempt = 0; attempt < maxRetries && !qrUploadContext; attempt += 1) {
+        const qrToken = crypto.randomBytes(32).toString("hex");
         const qrTokenExpiry = new Date();
         qrTokenExpiry.setDate(qrTokenExpiry.getDate() + 30);
 
         try {
-          const qrUploadContext = await runSerializableTransaction(prisma, async (tx) => {
+          qrUploadContext = await runSerializableTransaction(prisma, async (tx) => {
+            const user = await tx.user.findUnique({
+              where: { id: userId },
+              select: {
+                id: true,
+                registrationType: true,
+                onSpotProfile: { select: { id: true } },
+                payment: {
+                  select: {
+                    status: true,
+                    captureSource: true,
+                    packageType: true,
+                  },
+                },
+              },
+            });
+
+            if (!user || !user.payment) {
+              throw new Error("User or payment record not found.");
+            }
+            if (
+              metadata?.expectedCaptureSource &&
+              user.payment.captureSource !== metadata.expectedCaptureSource
+            ) {
+              throw new Error("Payment record source mismatch.");
+            }
+            if (user.payment.status !== "PENDING") {
+              throw new Error(`Payment is already ${user.payment.status}.`);
+            }
+
+            const isOnSpot =
+              user.payment.captureSource === "ON_SPOT" || Boolean(user.onSpotProfile);
+
             const shacklesId = await allocateShacklesId({
               tx,
               year: activeYear,
               registrationType: user.registrationType,
-              startFrom: sequenceStart,
+              channel: isOnSpot ? "ON_SPOT" : "ONLINE",
+              startFrom: isOnSpot ? 500 : 1,
             });
+
+            const pass = resolvePassConfig(user.registrationType);
 
             await tx.payment.update({
               where: { userId },
               data: {
-                status: 'VERIFIED',
+                status: "VERIFIED",
                 verifiedAt: new Date(),
-                year: activeYear, // Ensure year is recorded for current edition
+                verifiedBy: session.userId,
+                year: activeYear,
+                packageType: user.payment.packageType ?? pass.packageType,
+                verificationDeviceId: metadata?.deviceId || null,
+                verificationNote: metadata?.note || null,
               },
             });
 
             await tx.user.update({
               where: { id: userId },
               data: {
-                role: 'PARTICIPANT',
+                role: "PARTICIPANT",
                 shacklesId,
                 qrToken,
                 qrImageUrl: null,
@@ -173,43 +146,36 @@ export async function verifyUserPayment(userId: string, action: 'APPROVE' | 'REJ
               registrationType: user.registrationType,
             };
           });
-
-          approved = true;
-
-          if (qrUploadContext) {
-            try {
-              // Offload heavy QR generation and upload to BullMQ worker
-              await enqueueQRGeneration({
-                userId: qrUploadContext.userId,
-                shacklesId: qrUploadContext.shacklesId,
-                qrToken: qrUploadContext.qrToken,
-                registrationType: qrUploadContext.registrationType,
-                year: activeYear,
-              });
-            } catch (queueError) {
-              console.error('Failed to enqueue QR generation job:', queueError);
-              // Fallback: If queue fails, we still have the token in DB, 
-              // but the image will be missing until manually retried.
-            }
-          }
         } catch (error) {
           const prismaError = error as Prisma.PrismaClientKnownRequestError;
-          const isUniqueConflict = prismaError?.code === 'P2002';
-
+          const isUniqueConflict = prismaError?.code === "P2002";
           if (!isUniqueConflict || attempt === maxRetries - 1) {
             throw error;
           }
         }
       }
 
-      if (!approved) {
-        throw new Error('Could not allocate a unique Shackles ID for this year.');
+      if (!qrUploadContext) {
+        throw new Error("Could not allocate a unique Shackles ID for this year.");
+      }
+
+      try {
+        await generateAndDeliverParticipantQr({
+          userId: qrUploadContext.userId,
+          shacklesId: qrUploadContext.shacklesId,
+          qrToken: qrUploadContext.qrToken,
+          registrationType: qrUploadContext.registrationType,
+          year: activeYear,
+        });
+      } catch (qrError) {
+        console.error("Failed to generate participant QR image:", qrError);
       }
     }
 
-    revalidatePath('/admin');
-    revalidatePath('/admin/adminDashboard');
-    revalidatePath('/userDashboard');
+    revalidatePath("/admin");
+    revalidatePath("/admin/adminDashboard");
+    revalidatePath("/admin/onspot-registration");
+    revalidatePath("/userDashboard");
     return { success: true };
-  })
+  });
 }

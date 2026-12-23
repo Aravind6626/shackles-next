@@ -13,8 +13,9 @@ import { QrPayloadError, decodeQrPayload } from "@/server/services/qr.service";
 type DbClient = Prisma.TransactionClient | PrismaClient;
 
 export interface QRScanPayload {
-  qrData: string; // encoded QR payload string — always required
+  qrData: string; // HMAC-signed QR payload string — always required
   stationId: string;
+  actorUserId?: string;
   eventId?: string;
   operationType: "ATTENDANCE" | "KIT" | "OTHER";
   timestamp?: Date;
@@ -124,6 +125,8 @@ export async function processQRScan(
         shacklesId: true,
         email: true,
         phone: true,
+        qrTokenExpiry: true,
+        kitStatus: true,
         payment: {
           select: { status: true, year: true },
         },
@@ -154,10 +157,21 @@ async function processStructuredScan(
     shacklesId: string | null;
     email: string;
     phone: string;
+    qrTokenExpiry: Date | null;
+    kitStatus: string;
     payment: { status: string; year: number | null } | null;
   },
   activeYear: number
 ): Promise<QRScanResult> {
+  if (user.qrTokenExpiry && user.qrTokenExpiry.getTime() < Date.now()) {
+    return {
+      success: false,
+      userId: user.id,
+      userName: `${user.firstName} ${user.lastName}`,
+      error: "QR token has expired.",
+    };
+  }
+
   if (user.payment?.status !== "VERIFIED" || user.payment?.year !== activeYear) {
     return {
       success: false,
@@ -286,16 +300,26 @@ async function processStructuredScan(
       };
     }
   } else if (payload.operationType === "KIT") {
-    // ATOMIC TRANSACTION: Update kit status + Log operation
+    // Atomic conditional update prevents issuing multiple kits for the same participant.
     const performKitIssue = async (tx: Prisma.TransactionClient) => {
-      await tx.user.update({
-        where: { id: user.id },
+      const updated = await tx.user.updateMany({
+        where: { id: user.id, kitStatus: "PENDING" },
         data: {
           kitStatus: "ISSUED",
           kitIssuedAt: new Date(),
-          kitIssuedBy: payload.stationId,
+          kitIssuedBy: payload.actorUserId || payload.stationId,
         },
       });
+
+      if (updated.count === 0) {
+        return {
+          success: false,
+          userId: user.id,
+          shacklesId: user.shacklesId || undefined,
+          userName,
+          error: `KIT ALREADY ISSUED TO ${userName.toUpperCase()}.`,
+        };
+      }
 
       await logScanOperation(tx, payload, user.id);
 
@@ -330,10 +354,12 @@ async function logScanOperation(
     data: {
       operationId: `SCAN_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
       stationId: payload.stationId,
+      actorUserId: payload.actorUserId ?? null,
       operationType: payload.operationType === "ATTENDANCE" ? "ATTENDANCE" : "KIT",
       participantId,
       status: "APPLIED",
-      processedAt: payload.timestamp ?? new Date(),
+      // Always use server time rather than client-supplied timestamp.
+      processedAt: new Date(),
     },
   });
 }
@@ -382,12 +408,17 @@ export async function validateQRToken(
       where: { qrToken },
       select: {
         id: true,
+        qrTokenExpiry: true,
         payment: { select: { status: true, year: true } },
       },
     });
 
     if (!user) {
       return { valid: false, message: "QR token not found." };
+    }
+
+    if (user.qrTokenExpiry && user.qrTokenExpiry.getTime() < Date.now()) {
+      return { valid: false, message: "QR token has expired." };
     }
 
     const activeYear = getActiveYear();

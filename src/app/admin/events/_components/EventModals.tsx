@@ -21,7 +21,6 @@ interface EventModalsProps {
   createType: string | null;
   selectedYear: number;
   q: string;
-  showArchived: boolean;
   formReset: string;
 }
 
@@ -30,7 +29,6 @@ export function EventModals({
   createType, 
   selectedYear, 
   q, 
-  showArchived, 
   formReset 
 }: EventModalsProps) {
   

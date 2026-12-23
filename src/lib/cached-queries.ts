@@ -1,5 +1,6 @@
 import { revalidatePath, revalidateTag, unstable_cache } from 'next/cache';
 import { prisma } from '@/lib/prisma';
+import { getActiveYear } from '@/lib/edition';
 import type { Prisma } from '@prisma/client';
 
 export type PublicEventType = 'TECHNICAL' | 'NON-TECHNICAL' | 'SPECIAL';
@@ -43,8 +44,6 @@ export const getCachedPublicEventsByType = unstable_cache(
         type: eventType,
         OR: [{ category: 'EVENT' }, { category: null }],
         isActive: true,
-        isTemplate: false,
-        isArchived: false,
         ...(eventType === 'SPECIAL' ? { name: { not: 'KIT DISTRIBUTION' } } : {}),
       },
       orderBy: [{ date: 'asc' }, { name: 'asc' }],
@@ -68,8 +67,6 @@ export const getCachedPublicWorkshops = unstable_cache(
         year,
         OR: [{ category: 'WORKSHOP' }, { category: null, type: 'WORKSHOP' }],
         isActive: true,
-        isTemplate: false,
-        isArchived: false,
       },
       orderBy: [{ date: 'asc' }, { name: 'asc' }],
       select: PUBLIC_EVENT_SELECT,
@@ -100,6 +97,7 @@ export function revalidatePublicEvents() {
  */
 export const getCachedDashboardStats = unstable_cache(
   async () => {
+    const activeYear = getActiveYear();
     const [
       totalRegistrations,
       verifiedPayments,
@@ -113,42 +111,55 @@ export const getCachedDashboardStats = unstable_cache(
       femaleAccommodations,
       events,
     ] = await Promise.all([
-      prisma.user.count({ where: { payment: { status: 'VERIFIED' } } }),
-      prisma.payment.count({ where: { status: 'VERIFIED' } }),
-      prisma.payment.count({ where: { status: 'PENDING' } }),
-      prisma.user.count({ 
-        where: { 
+      prisma.user.count({ where: { payment: { status: 'VERIFIED', year: activeYear } } }),
+      prisma.payment.count({ where: { status: 'VERIFIED', year: activeYear } }),
+      prisma.payment.count({ where: { status: 'PENDING', year: activeYear } }),
+      prisma.user.count({
+        where: {
           registrationType: 'GENERAL',
-          payment: { status: 'VERIFIED' }
-        } 
+          payment: { status: 'VERIFIED', year: activeYear },
+        },
       }),
-      prisma.user.count({ 
-        where: { 
+      prisma.user.count({
+        where: {
           registrationType: 'WORKSHOP',
-          payment: { status: 'VERIFIED' }
-        } 
+          payment: { status: 'VERIFIED', year: activeYear },
+        },
       }),
-      prisma.user.count({ 
-        where: { 
+      prisma.user.count({
+        where: {
           registrationType: 'COMBO',
-          payment: { status: 'VERIFIED' }
-        } 
+          payment: { status: 'VERIFIED', year: activeYear },
+        },
       }),
-      prisma.user.count({ where: { kitStatus: 'ISSUED' } }),
-      prisma.accommodation.count(),
-      prisma.accommodation.count({ where: { user: { gender: 'MALE' } } }),
-      prisma.accommodation.count({ where: { user: { gender: 'FEMALE' } } }),
+      prisma.user.count({
+        where: {
+          kitStatus: 'ISSUED',
+          payment: { status: 'VERIFIED', year: activeYear },
+        },
+      }),
+      prisma.accommodation.count({
+        where: { user: { payment: { status: 'VERIFIED', year: activeYear } } },
+      }),
+      prisma.accommodation.count({
+        where: { user: { gender: 'MALE', payment: { status: 'VERIFIED', year: activeYear } } },
+      }),
+      prisma.accommodation.count({
+        where: { user: { gender: 'FEMALE', payment: { status: 'VERIFIED', year: activeYear } } },
+      }),
       prisma.event
         .findMany({
+          where: { year: activeYear },
           orderBy: { name: 'asc' },
           include: {
             registrations: {
               where: {
                 user: {
                   payment: {
-                    status: 'VERIFIED'
-                  }
-                }
+                    status: 'VERIFIED',
+                    year: activeYear,
+                  },
+                },
               },
               select: { teamSize: true },
             },
@@ -180,26 +191,29 @@ export const getCachedDashboardStats = unstable_cache(
  */
 export const getCachedOnSpotSummary = unstable_cache(
   async () => {
+    const activeYear = getActiveYear();
     const [total, pending, verified, rejected, cash, online] = await Promise.all([
-      prisma.user.count({ where: { onSpotProfile: { isNot: null } } }),
+      prisma.payment.count({ where: { user: { onSpotProfile: { isNot: null } }, year: activeYear } }),
       prisma.payment.count({
-        where: { user: { onSpotProfile: { isNot: null } }, status: 'PENDING' },
+        where: { user: { onSpotProfile: { isNot: null } }, year: activeYear, status: 'PENDING' },
       }),
       prisma.payment.count({
-        where: { user: { onSpotProfile: { isNot: null } }, status: 'VERIFIED' },
+        where: { user: { onSpotProfile: { isNot: null } }, year: activeYear, status: 'VERIFIED' },
       }),
       prisma.payment.count({
-        where: { user: { onSpotProfile: { isNot: null } }, status: 'REJECTED' },
+        where: { user: { onSpotProfile: { isNot: null } }, year: activeYear, status: 'REJECTED' },
       }),
       prisma.payment.count({
         where: {
           user: { onSpotProfile: { isNot: null } },
+          year: activeYear,
           paymentChannel: 'CASH',
         },
       }),
       prisma.payment.count({
         where: {
           user: { onSpotProfile: { isNot: null } },
+          year: activeYear,
           paymentChannel: 'ONLINE',
         },
       }),

@@ -1,9 +1,9 @@
 name: shackles-symposium
-region: nyc3
+region: sgp1
 
 services:
   # --------------------------------------------------------
-  # 1. Main Next.js Web Application
+  # 1. Main Next.js Web Application (includes inline QR + RAG)
   # --------------------------------------------------------
   - name: web
     image:
@@ -20,50 +20,62 @@ services:
       - key: DIRECT_DATABASE_URL
         scope: RUN_TIME
         value: ${db.DATABASE_URL}
-      - key: VALKEY_URL
+      - key: NEXTAUTH_URL
         scope: RUN_TIME
-        value: ${valkey.REDIS_URL}
-      # Required Secrets (To be configured in DO App Dashboard)
+        value: ${APP_URL}
+      - key: NEXT_PUBLIC_APP_URL
+        scope: RUN_TIME
+        value: ${APP_URL}
+      - key: ACTIVE_YEAR
+        scope: RUN_TIME
+        value: "2026"
+      - key: ACTIVE_PUBLIC_DOMAIN
+        scope: RUN_TIME
+        value: ${APP_DOMAIN}
+      - key: STORAGE_PROVIDER
+        scope: RUN_TIME
+        value: digitalocean
+      # Configure these secrets in the DO App Platform dashboard:
       - key: NEXTAUTH_SECRET
         scope: RUN_TIME
         type: SECRET
       - key: SESSION_SECRET
         scope: RUN_TIME
         type: SECRET
-      - key: NEXTAUTH_URL
+      - key: AUTH_SECRET
         scope: RUN_TIME
-        value: ${APP_URL}
-      - key: STORAGE_PROVIDER
+        type: SECRET
+      - key: DO_SPACES_REGION
         scope: RUN_TIME
-        value: digitalocean
-
-  # --------------------------------------------------------
-  # 2. BullMQ Background Worker
-  # --------------------------------------------------------
-  - name: worker
-    image:
-      registry_type: DOCR
-      repository: shackles-worker
-      tag: latest
-    instance_count: 1
-    instance_size_slug: basic-xxs
-    envs:
-      - key: DATABASE_URL
+        value: sgp1
+      - key: DO_SPACES_BUCKET
         scope: RUN_TIME
-        value: ${db.DATABASE_URL}
-      - key: DIRECT_DATABASE_URL
+        type: SECRET
+      - key: DO_SPACES_ENDPOINT
         scope: RUN_TIME
-        value: ${db.DATABASE_URL}
-      - key: VALKEY_URL
+        type: SECRET
+      - key: DO_SPACES_KEY
         scope: RUN_TIME
-        value: ${valkey.REDIS_URL}
-      - key: STORAGE_PROVIDER
+        type: SECRET
+      - key: DO_SPACES_SECRET
         scope: RUN_TIME
-        value: digitalocean
+        type: SECRET
+      - key: DO_SPACES_CDN_BASE_URL
+        scope: RUN_TIME
+        type: SECRET
+      - key: RESEND_API_KEY
+        scope: RUN_TIME
+        type: SECRET
+      - key: RESEND_FROM_EMAIL
+        scope: RUN_TIME
+        type: SECRET
+      - key: GEMINI_API_KEY
+        scope: RUN_TIME
+        type: SECRET
 
 jobs:
   # --------------------------------------------------------
-  # 3. Database Migrations (Runs before new containers boot)
+  # 2. Database Migrations (Runs before new containers boot)
   # --------------------------------------------------------
   - name: migrate
     kind: PRE_DEPLOY
@@ -81,15 +93,10 @@ jobs:
 
 databases:
   # --------------------------------------------------------
-  # 4. Managed Infrastructure
+  # 3. Managed PostgreSQL 16 (enable pgvector extension for RAG)
   # --------------------------------------------------------
   - name: db
     engine: PG
-    version: "15"
-    size: db-s-dev-database
-    num_nodes: 1
-  - name: valkey
-    engine: VALKEY
-    version: "8"
+    version: "16"
     size: db-s-dev-database
     num_nodes: 1

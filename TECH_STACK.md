@@ -49,7 +49,7 @@
 | **Adapter** | `@auth/prisma-adapter` | `^2.11.2` |
 | **Provider** | Credentials (email + password) | — |
 | **Password Hashing** | [bcryptjs](https://github.com/nicolo-ribaudo/bcryptjs) | `^3.0.3` |
-| **JWT** | [jose](https://github.com/panva/jose) | `^6.1.3` |
+| **JWT** | NextAuth v5 built-in | — |
 | **Session Strategy** | JWT | 7-day max age |
 
 ### Roles & Permissions
@@ -58,8 +58,8 @@
 APPLICANT → PARTICIPANT → VOLUNTEER → COORDINATOR → ADMIN
 ```
 
-- Role-based access control with a `RolePermission` model
-- Permissions: `SCAN_ATTENDANCE`, `SCAN_KIT`, `ONSPOT_INDIVIDUAL_REG`, `ONSPOT_TEAM_REG`, `MANAGE_TEAMS`, `MANAGE_SCORES`
+- **RBAC:** TypeScript role-permission map (`src/lib/permissions.ts`)
+- **Permissions:** `SCAN_ATTENDANCE`, `SCAN_KIT`, `ONSPOT_INDIVIDUAL_REG`, `ONSPOT_TEAM_REG`, `MANAGE_TEAMS`, `MANAGE_SCORES`, `MANAGE_SUBMISSIONS`
 
 ---
 
@@ -98,22 +98,23 @@ APPLICANT → PARTICIPANT → VOLUNTEER → COORDINATOR → ADMIN
 
 | Component | Technology | Details |
 |-----------|-----------|---------|
-| **Transactional Email** | [Resend](https://resend.com/) | `^6.12.3` |
-| **SMTP Fallback** | [Nodemailer](https://nodemailer.com/) | `^8.0.5` |
+| **Transactional Email** | Resend REST API (production primary) | `fetch` |
+| **SMTP (test & fallback)** | [Nodemailer](https://nodemailer.com/) | `^10.6.3` |
 
 - Used for: payment verification, team creation, team lock, event registration confirmations
 - Graceful fallback: silently fails in dev when keys are not set
 
 ---
 
-## AI & Search (Optional)
+## AI / RAG
 
 | Component | Technology | Details |
-|-----------|-----------|---------|
-| **AI / LLM** | [Google Generative AI](https://ai.google.dev/) (Gemini) | `@google/genai ^1.51.0` |
+| --- | --- | --- |
+| **AI / LLM** | [Google Generative AI](https://ai.google.dev/) (Gemini) | `@google/genai ^1.52.0` |
+| **Vector Store** | PostgreSQL 16 + `pgvector` | `rule_chunks` table (`prisma/sql/rag_init.sql`) |
 
-- Powers chatbot feature
-- Optional — activated via `GOOGLE_GENERATIVE_AI_API_KEY`
+- Event-scoped chatbot accessible to all visitors via `/api/chat` (rate-limited)
+- Activated via `GEMINI_API_KEY`
 
 ---
 
@@ -143,12 +144,9 @@ APPLICANT → PARTICIPANT → VOLUNTEER → COORDINATOR → ADMIN
 
 | Component | Technology | Details |
 |-----------|-----------|---------|
-| **Rate Limiter** | [@upstash/ratelimit](https://upstash.com/) | `^2.0.8` |
-| **Upstash Client** | [@upstash/redis](https://upstash.com/) (Valkey-compatible) | `^1.37.0` |
-| **Local Cache** | [Valkey](https://valkey.io/) `8-alpine` | Docker Compose (dev) |
+| **Rate Limiter** | In-memory (`src/lib/rate-limit.ts`) | Expired-key pruning + map cap |
+| **Live Updates** | `LiveSyncRefresher` | Visibility-aware polling |
 
-- Production: Upstash (Valkey/Redis-compatible, serverless)
-- Development: falls back to in-memory rate limiting
 - Server-side caching via `src/lib/cached-queries.ts`
 
 ---
@@ -163,16 +161,9 @@ APPLICANT → PARTICIPANT → VOLUNTEER → COORDINATOR → ADMIN
 
 ---
 
-## PWA
+## Manifest
 
-| Component | Technology | Version |
-|-----------|-----------|---------|
-| **PWA Plugin** | [next-pwa](https://github.com/nicolo-ribaudo/next-pwa) | `^5.6.0` |
-
-- Service worker registration with `skipWaiting`
-- Runtime caching with Workbox defaults
-- Disabled in development mode
-- Manifest generated via `src/app/manifest.ts`
+- Web app manifest generated via `src/app/manifest.ts` (no Workbox service worker).
 
 ---
 
@@ -220,7 +211,7 @@ APPLICANT → PARTICIPANT → VOLUNTEER → COORDINATOR → ADMIN
 | **Hosting** | [DigitalOcean App Platform](https://www.digitalocean.com/products/app-platform) | Container-based |
 | **Container Registry** | [DigitalOcean Container Registry](https://www.digitalocean.com/products/container-registry) | — |
 | **Object Storage** | DigitalOcean Spaces (S3-compatible) | CDN-enabled |
-| **Local Dev** | Docker Compose | PostgreSQL 16 + Valkey 8 |
+| **Local Dev** | Docker Compose | PostgreSQL 16 (`pgvector/pgvector:pg16`) |
 
 ### Docker Build
 
@@ -243,7 +234,7 @@ Stage 3 (runner)  → Standalone server (non-root user)
 - **Referrer-Policy:** `strict-origin-when-cross-origin`
 - **Permissions-Policy:** camera self-only, no mic/geo
 - **RBAC** with role + permission model
-- **Rate limiting** on API routes (Upstash Valkey-compatible / in-memory fallback)
+- **Rate limiting** on API routes (in-memory with pruning & NAT-safe auth limits)
 - **Environment validation** via `src/lib/env-validation.ts`
 - Non-root Docker user (`nextjs:nodejs`)
 
@@ -253,9 +244,6 @@ Stage 3 (runner)  → Standalone server (non-root user)
 
 | Script | Command | Purpose |
 |--------|---------|---------|
-| Bootstrap Year | `npm run bootstrap:year` | Seed data for a new symposium year |
-| Archive Export | `npm run archive:year:export` | Export year data for archival |
-| Archive Restore Drill | `npm run archive:year:restore-drill` | Test restoring archived data |
 | DB Cleanup | `npm run db:cleanup` | Remove stale/orphaned records |
 | DB Seed | `npm run db:seed` | Seed dev database |
 
@@ -286,6 +274,6 @@ shackles_symposium/
 ├── tests/                   # Vitest unit + Playwright E2E tests
 ├── storage/                 # Local file storage (dev)
 ├── Dockerfile               # Multi-stage production build
-├── docker-compose.yml       # Local dev services (Postgres + Valkey)
+├── docker-compose.yml       # Local dev & prod service (Postgres 16 + pgvector)
 └── package.json
 ```

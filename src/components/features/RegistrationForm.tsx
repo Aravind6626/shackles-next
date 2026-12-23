@@ -6,16 +6,10 @@ import { Eye, EyeOff } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { registerFullUser } from "@/server/actions/register-full";
 import Autocomplete from "@/components/ui/Autocomplete";
 import { compressImage } from "@/lib/compress-image";
+import { PASS_OPTIONS } from "@/lib/pricing";
 import { fullRegistrationSchema, type FullRegistrationData } from "@/lib/schemas/registration-schema";
-
-type PaymentUploadResponse = {
-  proofUrl?: string;
-  proofPath?: string;
-  error?: string;
-};
 
 // Lists for Dropdowns
 const COLLEGES = ["ACGCET", "PSG Tech", "CIT", "GCE Salem", "Anna University"];
@@ -33,8 +27,10 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
   const currentYearShort = yearShort || String(new Date().getUTCFullYear() % 100).padStart(2, "0");
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
-  const [uploadingProof, setUploadingProof] = useState(false);
   const [compressingProof, setCompressingProof] = useState(false);
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
+  const [proofError, setProofError] = useState<string>("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
@@ -71,17 +67,28 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
 
   const formValues = watch();
 
+  // Clean up object URL preview when replaced/unmounted
+  useEffect(() => {
+    return () => {
+      if (proofPreviewUrl) {
+        URL.revokeObjectURL(proofPreviewUrl);
+      }
+    };
+  }, [proofPreviewUrl]);
+
   // Load form data from localStorage on mount
   useEffect(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsedData = JSON.parse(saved);
-        // We don't restore passwords for security
-        const { password, confirmPassword, ...rest } = parsedData;
+        // Never restore passwords or proof URLs from localStorage
+        const { password, confirmPassword, proofUrl, proofPath, ...rest } = parsedData;
         void password;
         void confirmPassword;
-        reset({ ...rest });
+        void proofUrl;
+        void proofPath;
+        reset({ ...rest, proofUrl: "", proofPath: "" });
       }
     } catch (error) {
       console.warn("Failed to load form data from storage:", error);
@@ -92,9 +99,11 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
   useEffect(() => {
     const subscription = watch((value) => {
       try {
-        const { password, confirmPassword, ...persistable } = value;
+        const { password, confirmPassword, proofUrl, proofPath, ...persistable } = value;
         void password;
         void confirmPassword;
+        void proofUrl;
+        void proofPath;
         localStorage.setItem(STORAGE_KEY, JSON.stringify(persistable));
       } catch (error) {
         console.warn("Failed to save form data to storage:", error);
@@ -112,33 +121,19 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
     if (!file) return;
 
     try {
+      setProofError("");
       setCompressingProof(true);
       const compressed = await compressImage(file);
-      setCompressingProof(false);
-
-      setUploadingProof(true);
-      const payload = new FormData();
-      payload.append("file", compressed);
-
-      const response = await fetch("/api/upload/payment-proof", {
-        method: "POST",
-        body: payload,
-      });
-
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as PaymentUploadResponse;
-        throw new Error(body?.error || "Failed to upload proof");
+      if (proofPreviewUrl) {
+        URL.revokeObjectURL(proofPreviewUrl);
       }
-
-      const body = (await response.json()) as PaymentUploadResponse;
-      setValue("proofUrl", body.proofUrl || "", { shouldValidate: true });
-      setValue("proofPath", body.proofPath || "", { shouldValidate: true });
+      setProofFile(compressed);
+      setProofPreviewUrl(URL.createObjectURL(compressed));
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : "Unknown error";
-      alert(`Upload Failed: ${message}`);
+      setProofError(`Image processing failed: ${message}`);
     } finally {
       setCompressingProof(false);
-      setUploadingProof(false);
     }
   };
 
@@ -163,23 +158,46 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
     }
   };
 
-  // Final Submission
+  // Final Submission — atomic multipart POST (server derives amount & packageType)
   const onValidSubmit = async (data: FullRegistrationData) => {
+    if (!proofFile) {
+      setProofError("Payment proof image is required.");
+      return;
+    }
+
     setLoading(true);
+    setProofError("");
 
     try {
-      const res = await registerFullUser({
-        ...data,
-        amount: Number(data.amount),
-      });
+      const formData = new FormData();
+      formData.append("firstName", data.firstName);
+      formData.append("lastName", data.lastName);
+      formData.append("email", data.email);
+      formData.append("phone", data.phone);
+      formData.append("collegeName", data.collegeName);
+      formData.append("collegeLoc", data.collegeLoc);
+      formData.append("department", data.department);
+      formData.append("yearOfStudy", data.yearOfStudy);
+      formData.append("gender", data.gender);
+      formData.append("password", data.password);
+      formData.append("registrationType", data.registrationType);
+      formData.append("transactionId", data.transactionId);
+      formData.append("acceptedTerms", String(data.acceptedTerms));
+      formData.append("proofFile", proofFile);
 
-      if (res.success) {
+      const response = await fetch("/api/register", {
+        method: "POST",
+        body: formData,
+      });
+      const res = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string };
+
+      if (response.ok && res.success) {
         try {
           localStorage.removeItem(STORAGE_KEY);
         } catch (e) {
           console.warn("Failed to clear form data:", e);
         }
-        router.push('/userDashboard');
+        router.push("/login?registered=1");
       } else {
         alert(res.error || "Registration Failed");
       }
@@ -330,16 +348,12 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
             <div>
               <label className="block text-sm font-bold mb-4 text-gray-800">Select Pass Type</label>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {[
-                  { id: "GENERAL", label: "General", price: 500, code: `SH${currentYearShort}G` },
-                  { id: "WORKSHOP", label: "Workshop", price: 300, code: `SH${currentYearShort}W` },
-                  { id: "COMBO", label: "Combo", price: 800, code: `SH${currentYearShort}C` },
-                ].map((type) => (
+                {PASS_OPTIONS.map((type) => (
                   <div
                     key={type.id}
                     onClick={() => {
-                      setValue("registrationType", type.id as any, { shouldValidate: true });
-                      setValue("amount", type.price, { shouldValidate: true });
+                      setValue("registrationType", type.id, { shouldValidate: true });
+                      setValue("amount", type.amount, { shouldValidate: true });
                     }}
                     className={`cursor-pointer p-4 rounded-xl border-2 transition-all duration-200 flex flex-col justify-between ${formValues.registrationType === type.id
                       ? 'border-black bg-black text-white shadow-lg scale-105'
@@ -347,12 +361,12 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
                       }`}
                   >
                     <div>
-                      <p className="text-xs font-mono opacity-70 mb-1">{type.code}</p>
+                      <p className="text-xs font-mono opacity-70 mb-1">{`SH${currentYearShort}${type.codeSuffix}`}</p>
                       <h3 className="font-bold text-lg leading-tight">{type.label}</h3>
                     </div>
                     <div className="mt-4 text-right">
                       <p className={`text-xl font-black ${formValues.registrationType === type.id ? 'text-green-400' : 'text-black'}`}>
-                        ₹{type.price}
+                        ₹{type.amount}
                       </p>
                     </div>
                   </div>
@@ -376,26 +390,27 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
               <div className="space-y-3 mt-6">
                 <label className="block text-sm font-medium mb-1">Upload Proof (Screenshot)</label>
 
-                {formValues.proofUrl ? (
+                {proofFile && proofPreviewUrl ? (
                   <div className="p-4 bg-green-50 border border-green-200 rounded-lg text-center relative group">
-                    <p className="text-green-700 font-bold text-sm">✅ Upload Successful!</p>
+                    <p className="text-green-700 font-bold text-sm">Screenshot Selected: {proofFile.name}</p>
                     <a
-                      href={formValues.proofUrl}
+                      href={proofPreviewUrl}
                       target="_blank"
                       rel="noreferrer"
                       className="text-xs text-blue-600 underline mt-1 block"
                     >
-                      View Screenshot
+                      Preview Screenshot
                     </a>
                     <button
                       type="button"
                       onClick={() => {
-                        setValue("proofUrl", "", { shouldValidate: true });
-                        setValue("proofPath", "", { shouldValidate: true });
+                        URL.revokeObjectURL(proofPreviewUrl);
+                        setProofPreviewUrl(null);
+                        setProofFile(null);
                       }}
                       className="text-xs text-red-500 mt-2 hover:underline"
                     >
-                      Remove & Upload Again
+                      Remove & Select Again
                     </button>
                   </div>
                 ) : (
@@ -407,13 +422,12 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
                         onChange={handleProofUpload}
                         className="block w-full text-sm text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-black file:px-4 file:py-2 file:text-sm file:font-semibold file:text-white hover:file:bg-gray-800"
                       />
-                      <p className="mt-2 text-xs text-gray-500">Accepted: image files up to 4MB</p>
-                      {compressingProof ? <p className="mt-2 text-xs text-gray-600">Compressing image...</p> : null}
-                      {uploadingProof ? <p className="mt-2 text-xs text-gray-600">Uploading...</p> : null}
+                      <p className="mt-2 text-xs text-gray-500">Accepted: PNG, JPEG, WebP, or GIF up to 4MB</p>
+                      {compressingProof ? <p className="mt-2 text-xs text-gray-600">Processing image...</p> : null}
                     </div>
                   </div>
                 )}
-                {errors.proofUrl && <p className="mt-1 text-xs text-red-500">{errors.proofUrl.message}</p>}
+                {proofError && <p className="mt-1 text-xs text-red-500">{proofError}</p>}
 
                 <div>
                   <input {...register("transactionId")} placeholder="Enter Transaction ID / UTR" className="input-field mt-4" />

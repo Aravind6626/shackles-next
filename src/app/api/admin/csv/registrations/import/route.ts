@@ -303,8 +303,6 @@ export async function POST(request: Request) {
   const events = await prisma.event.findMany({
     where: {
       year: activeYear,
-      isArchived: false,
-      isTemplate: false,
     },
     select: { id: true, name: true, date: true, endDate: true, isAllDay: true, participationMode: true },
   });
@@ -400,8 +398,6 @@ export async function POST(request: Request) {
           eventId: { not: eventId },
           event: {
             year: activeYear,
-            isArchived: false,
-            isTemplate: false,
             isAllDay: false,
             date: { not: null },
           },

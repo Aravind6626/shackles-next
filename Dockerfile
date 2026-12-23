@@ -38,7 +38,6 @@ ENV DATABASE_URL=postgresql://placeholder:placeholder@localhost:5432/placeholder
 ENV DIRECT_DATABASE_URL=postgresql://placeholder:placeholder@localhost:5432/placeholder
 ENV SESSION_SECRET=placeholder-build-time-only-not-used-in-production-long-secret
 ENV ACTIVE_YEAR=2026
-ENV ACTIVE_THEME_KEY=shackles
 ENV ACTIVE_PUBLIC_DOMAIN=localhost
 ENV NEXT_PUBLIC_APP_URL=http://localhost:3000
 

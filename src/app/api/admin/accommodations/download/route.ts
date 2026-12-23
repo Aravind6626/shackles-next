@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import type { Prisma } from "@prisma/client";
 import { createRateLimiter } from "@/lib/rate-limit";
+import { stringifyCsvRow } from "@/lib/csv";
+import { logAdminAudit } from "@/lib/admin-audit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -22,13 +24,16 @@ export async function GET(request: NextRequest) {
 
     const currentUser = await prisma.user.findUnique({
       where: { id: session.userId as string },
+      select: { id: true, email: true, role: true },
     });
 
     if (!currentUser || currentUser.role !== "ADMIN") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const rateLimitResult = await adminAccommodationDownloadRateLimiter.limit(`admin:accommodations:download:${currentUser.id}`);
+    const rateLimitResult = await adminAccommodationDownloadRateLimiter.limit(
+      `admin:accommodations:download:${currentUser.id}`
+    );
     if (!rateLimitResult.success) {
       const retryAfterSeconds = Math.max(1, Math.ceil((rateLimitResult.reset - Date.now()) / 1000));
       return NextResponse.json(
@@ -47,67 +52,65 @@ export async function GET(request: NextRequest) {
 
     const gender = request.nextUrl.searchParams.get("gender");
     if (!gender || !["MALE", "FEMALE"].includes(gender)) {
-      return NextResponse.json(
-        { error: "Invalid gender parameter" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Invalid gender parameter" }, { status: 400 });
     }
 
     const where: Prisma.AccommodationWhereInput = { user: { gender } };
 
     const accommodations = await prisma.accommodation.findMany({
       where,
-      include: { user: true },
+      include: {
+        user: {
+          select: {
+            firstName: true,
+            lastName: true,
+            phone: true,
+            email: true,
+            collegeName: true,
+            gender: true,
+          },
+        },
+      },
       orderBy: { createdAt: "desc" },
     });
 
-    // Generate CSV
-    const headers = [
-      "Name",
-      "Phone",
-      "Email",
-      "College",
-      "Gender",
-      "Dates on Stay",
+    const lines = [
+      stringifyCsvRow(["Name", "Phone", "Email", "College", "Gender", "Dates on Stay"]),
+      ...accommodations.map((acc) =>
+        stringifyCsvRow([
+          `${acc.user.firstName} ${acc.user.lastName}`,
+          acc.user.phone,
+          acc.user.email,
+          acc.user.collegeName,
+          acc.user.gender || "UNKNOWN",
+          acc.days.join("; "),
+        ])
+      ),
     ];
 
-    const rows = accommodations.map((acc) => [
-      `${acc.user.firstName} ${acc.user.lastName}`,
-      acc.user.phone,
-      acc.user.email,
-      acc.user.collegeName,
-      acc.user.gender || 'UNKNOWN',
-      acc.days.join("; "),
-    ]);
-
-    // Escape CSV values
-    const escapeCsvValue = (value: string) => {
-      if (value.includes(",") || value.includes('"') || value.includes("\n")) {
-        return `"${value.replace(/"/g, '""')}"`;
-      }
-      return value;
-    };
-
-    const csvContent = [
-      headers.map(escapeCsvValue).join(","),
-      ...rows.map((row) => row.map(escapeCsvValue).join(",")),
-    ].join("\n");
-
+    const csvContent = lines.join("\n");
     const timestamp = new Date().toISOString().split("T")[0];
     const filename = `accommodations-${gender.toLowerCase()}-${timestamp}.csv`;
+
+    await logAdminAudit({
+      action: "ACCOMMODATIONS_EXPORT",
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      target: gender,
+      status: "SUCCESS",
+      details: { rows: accommodations.length, filename },
+    });
 
     return new NextResponse(csvContent, {
       status: 200,
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(`${filename}`)}`,
+        "Content-Disposition": `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        "Cache-Control": "no-store",
       },
     });
   } catch (error) {
     console.error("[accommodations download]", error);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

@@ -1,12 +1,15 @@
 import type { Prisma, RegistrationType } from "@prisma/client";
 
+export type ShacklesIdChannel = "ONLINE" | "ON_SPOT";
+
 export function getShacklesPrefix(input: { year: number; registrationType: RegistrationType }) {
   const yearShort = String(input.year % 100).padStart(2, "0");
-  const typeSegment = input.registrationType === "WORKSHOP"
-    ? "W"
-    : input.registrationType === "COMBO"
-    ? "C"
-    : "G";
+  const typeSegment =
+    input.registrationType === "WORKSHOP"
+      ? "W"
+      : input.registrationType === "COMBO"
+      ? "C"
+      : "G";
 
   return `SH${yearShort}${typeSegment}`;
 }
@@ -16,14 +19,21 @@ export async function allocateShacklesId(input: {
   year: number;
   registrationType: RegistrationType;
   startFrom?: number;
+  channel?: ShacklesIdChannel;
 }) {
-  const requestedStart = Number.isFinite(input.startFrom) ? Math.max(1, Math.trunc(input.startFrom as number)) : 1;
+  const requestedStart = Number.isFinite(input.startFrom)
+    ? Math.max(1, Math.trunc(input.startFrom as number))
+    : 1;
+  // Separate counters so ON_SPOT floor (500) never jumps ONLINE IDs past 500.
+  const channel: ShacklesIdChannel =
+    input.channel ?? (requestedStart >= 500 ? "ON_SPOT" : "ONLINE");
 
   let sequence = await input.tx.shacklesIdSequence.upsert({
     where: {
-      year_registrationType: {
+      year_registrationType_channel: {
         year: input.year,
         registrationType: input.registrationType,
+        channel,
       },
     },
     update: {
@@ -34,6 +44,7 @@ export async function allocateShacklesId(input: {
     create: {
       year: input.year,
       registrationType: input.registrationType,
+      channel,
       lastIssued: requestedStart,
     },
     select: {
@@ -41,14 +52,13 @@ export async function allocateShacklesId(input: {
     },
   });
 
-  // When switching to a higher floor (e.g. on-spot should begin at 500),
-  // bump current sequence only if it is still below that floor.
   if (sequence.lastIssued < requestedStart) {
     sequence = await input.tx.shacklesIdSequence.update({
       where: {
-        year_registrationType: {
+        year_registrationType_channel: {
           year: input.year,
           registrationType: input.registrationType,
+          channel,
         },
       },
       data: {

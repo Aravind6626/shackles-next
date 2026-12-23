@@ -24,7 +24,6 @@ export default async function PaperSubmissionsPage() {
       where: {
         year: activeYear,
         requiresDocumentSubmission: true,
-        isArchived: false,
       },
       select: {
         id: true,
@@ -57,7 +56,6 @@ export default async function PaperSubmissionsPage() {
         event: {
           year: activeYear,
           requiresDocumentSubmission: true,
-          isArchived: false,
         },
       },
       select: { eventId: true },

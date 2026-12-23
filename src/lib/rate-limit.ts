@@ -20,6 +20,25 @@ export const rateLimitPresets = {
 };
 
 const store = new Map<string, { count: number; reset: number }>();
+const MAX_STORE_SIZE = 10_000;
+let lastPruneAt = 0;
+
+function pruneExpiredEntries(now: number) {
+  // Prune at most once per minute unless the map grows past MAX_STORE_SIZE.
+  if (store.size < MAX_STORE_SIZE && now - lastPruneAt < 60_000) return;
+  lastPruneAt = now;
+  for (const [key, entry] of store) {
+    if (now > entry.reset) {
+      store.delete(key);
+    }
+  }
+  // If still oversized (e.g. burst of unique IPs), evict oldest entries.
+  while (store.size >= MAX_STORE_SIZE) {
+    const oldestKey = store.keys().next().value;
+    if (oldestKey === undefined) break;
+    store.delete(oldestKey);
+  }
+}
 
 export function getClientIdentifier(req: Request): string {
   const forwarded = req.headers.get("x-forwarded-for");
@@ -38,6 +57,7 @@ export function createRateLimiter(config: RateLimitConfig) {
   return {
     async limit(identifier: string): Promise<RateLimitResult> {
       const now = Date.now();
+      pruneExpiredEntries(now);
       const key = `${keyPrefix}:${identifier}`;
       const existing = store.get(key);
 

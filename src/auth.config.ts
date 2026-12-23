@@ -48,7 +48,13 @@ export const authConfig: NextAuthConfig = {
       const userRole = auth?.user?.role as string | undefined;
 
       // --- 1. Public API routes ---
-      if (pathname === "/api/health" || pathname.startsWith("/api/auth")) {
+      if (
+        pathname === "/api/health" ||
+        pathname.startsWith("/api/auth") ||
+        pathname === "/api/chat" ||
+        pathname === "/api/register" ||
+        pathname === "/api/onspot-register"
+      ) {
         return true;
       }
 

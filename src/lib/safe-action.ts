@@ -1,62 +1,71 @@
-import { Permission, Role } from "@prisma/client";
+import { Permission, Prisma, Role } from "@prisma/client";
+import { ZodError } from "zod";
 import { getSession } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import * as Sentry from "@sentry/nextjs";
 
-/**
- * Result of a safe action execution.
- */
-export type ActionResponse<T> = 
+export type ActionResponse<T> =
   | { success: true; data: T; message?: string }
   | { success: false; error: string; code?: string };
 
-/**
- * Metadata for a safe action.
- */
 interface ActionMetadata {
   permission?: Permission;
   roles?: Role[];
 }
 
-/**
- * Safe Action Wrapper
- * Standardizes:
- * 1. Authentication Check
- * 2. Role/Permission Check
- * 3. Error Handling & Logging
- */
+function toSafeClientErrorMessage(error: unknown): string {
+  if (error instanceof ZodError) {
+    return error.issues[0]?.message || "Invalid request input.";
+  }
+
+  // Never leak Prisma or internal runtime error details to clients.
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError ||
+    error instanceof Prisma.PrismaClientUnknownRequestError ||
+    error instanceof Prisma.PrismaClientValidationError ||
+    error instanceof Prisma.PrismaClientInitializationError ||
+    error instanceof Prisma.PrismaClientRustPanicError ||
+    error instanceof TypeError ||
+    error instanceof ReferenceError ||
+    error instanceof SyntaxError ||
+    error instanceof RangeError
+  ) {
+    return "An unexpected system error occurred. Please try again.";
+  }
+
+  if (error instanceof Error && error.message && error.message.length <= 200) {
+    return error.message;
+  }
+
+  return "An unexpected system error occurred.";
+}
+
 export async function executeSafeAction<T>(
   metadata: ActionMetadata,
   action: (session: NonNullable<Awaited<ReturnType<typeof getSession>>>) => Promise<T>
 ): Promise<ActionResponse<T>> {
+  let session: Awaited<ReturnType<typeof getSession>> = null;
   try {
-    // 1. Authentication
-    const session = await getSession();
+    session = await getSession();
     if (!session?.userId) {
       return { success: false, error: "Authentication required", code: "UNAUTHORIZED" };
     }
 
     const userRole = session.role as Role;
 
-    // 2. Authorization (Role Check)
     if (metadata.roles && !metadata.roles.includes(userRole)) {
       return { success: false, error: "Insufficient role permissions", code: "FORBIDDEN" };
     }
 
-    // 3. Authorization (Permission Check)
     if (metadata.permission && !hasPermission(userRole, metadata.permission)) {
       return { success: false, error: `Missing required permission: ${metadata.permission}`, code: "FORBIDDEN" };
     }
 
-    // 4. Execution
     const data = await action(session);
     return { success: true, data };
-
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Safe Action Error:", error);
-    
-    // Asynchronously capture exception in Sentry so we don't block the request
-    const session = await getSession();
+
     Sentry.captureException(error, {
       tags: {
         userId: session?.userId || "anonymous",
@@ -65,11 +74,13 @@ export async function executeSafeAction<T>(
       extra: {
         permission: metadata.permission,
         requiredRoles: metadata.roles,
-      }
+      },
     });
-    
-    // Handle known error types or provide a generic error
-    const errorMessage = error instanceof Error ? error.message : "An unexpected system error occurred";
-    return { success: false, error: errorMessage, code: "INTERNAL_ERROR" };
+
+    return {
+      success: false,
+      error: toSafeClientErrorMessage(error),
+      code: "INTERNAL_ERROR",
+    };
   }
 }

@@ -2,6 +2,7 @@
 
 import { z } from 'zod'
 import { hash } from 'bcryptjs'
+import { BCRYPT_ROUNDS } from '@/lib/crypto-config'
 import { prisma } from '@/lib/prisma'
 import { Role, StaffRole } from '@prisma/client'
 import { logAdminAudit } from '@/lib/admin-audit'
@@ -41,7 +42,8 @@ export async function createStaffUser(input: z.infer<typeof CreateStaffUserSchem
     // Validate input
     const validated = CreateStaffUserSchema.parse(input)
 
-    const { email, password, firstName, lastName, phone, role } = validated
+    const { password, firstName, lastName, phone, role } = validated
+    const email = validated.email.trim().toLowerCase()
 
     // Check if email already exists
     const existingUser = await prisma.user.findUnique({
@@ -54,7 +56,7 @@ export async function createStaffUser(input: z.infer<typeof CreateStaffUserSchem
     }
 
     // Hash password
-    const hashedPassword = await hash(password, 10)
+    const hashedPassword = await hash(password, BCRYPT_ROUNDS)
 
     // Create user with staff role
     const staffUser = await prisma.user.create({
@@ -118,8 +120,11 @@ export async function assignStaffToEvent(input: z.infer<typeof AssignStaffToEven
       throw new Error('User is not a staff member')
     }
 
-    // Use user's primary role if not explicitly provided (derived from database)
-    const staffRole = providedRole || (user.role as unknown as StaffRole)
+    // Derive staffRole strictly from the user's authoritative role in the database.
+    const staffRole = user.role as StaffRole
+    if (providedRole && providedRole !== staffRole) {
+      throw new Error(`Role mismatch: user is ${staffRole}, cannot assign as ${providedRole}`)
+    }
 
     // Verify event exists
     const event = await prisma.event.findUnique({
@@ -249,7 +254,6 @@ export async function listAvailableEvents() {
     const events = await prisma.event.findMany({
       where: {
         isActive: true,
-        isArchived: false,
       },
       select: {
         id: true,

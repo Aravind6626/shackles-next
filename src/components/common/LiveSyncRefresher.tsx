@@ -7,38 +7,21 @@ type Props = {
   intervalMs?: number;
 };
 
+/**
+ * Lightweight visibility-aware polling refresher (replaces /api/live-sync SSE).
+ */
 export default function LiveSyncRefresher({ intervalMs = 15000 }: Props) {
   const router = useRouter();
 
   useEffect(() => {
-    let fallbackInterval: ReturnType<typeof setInterval> | null = null;
-    let source: EventSource | null = null;
-
-    const refresh = () => {
-      router.refresh();
-    };
-
-    try {
-      source = new EventSource("/api/live-sync");
-      source.onmessage = () => {
-        refresh();
-      };
-      source.onerror = () => {
-        if (!fallbackInterval) {
-          fallbackInterval = setInterval(refresh, intervalMs);
-        }
-      };
-    } catch {
-      fallbackInterval = setInterval(refresh, intervalMs);
-    }
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        router.refresh();
+      }
+    }, intervalMs);
 
     return () => {
-      if (source) {
-        source.close();
-      }
-      if (fallbackInterval) {
-        clearInterval(fallbackInterval);
-      }
+      clearInterval(timer);
     };
   }, [intervalMs, router]);
 

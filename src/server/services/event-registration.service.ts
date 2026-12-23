@@ -58,8 +58,6 @@ export async function registerForIndividualEvent(input: {
         category: true,
         participationMode: true,
         isActive: true,
-        isArchived: true,
-        isTemplate: true,
         date: true,
         endDate: true,
         maxParticipants: true,
@@ -75,7 +73,7 @@ export async function registerForIndividualEvent(input: {
       return { success: false, reason: "EVENT_WRONG_YEAR", error: "Event is not in the active year." };
     }
 
-    if (!event.isActive || event.isArchived || event.isTemplate) {
+    if (!event.isActive) {
       return { success: false, reason: "EVENT_INACTIVE", error: "Event is not available for registration." };
     }
 
@@ -211,8 +209,6 @@ export async function quickRegisterAndMarkAttendance(input: {
       id: input.eventId,
       year: activeYear,
       isActive: true,
-      isArchived: false,
-      isTemplate: false,
     },
     select: {
       id: true,

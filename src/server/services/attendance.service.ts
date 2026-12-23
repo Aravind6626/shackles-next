@@ -42,7 +42,7 @@ export function evaluateAttendanceState(registration: AttendanceRegistrationStat
 type AttendanceDb = {
   event: {
     findFirst: (args: {
-      where: { name: { equals: string; mode: "insensitive" }; year: number; isArchived: false; isTemplate: false; isActive: true };
+      where: { name: { equals: string; mode: "insensitive" }; year: number; isActive: true };
       select: { id: true };
     }) => Promise<{ id: string } | null>;
   };
@@ -79,8 +79,6 @@ export async function applyAttendanceMark(input: {
     where: {
       name: { equals: input.eventName, mode: "insensitive" },
       year: getActiveYear(),
-      isArchived: false,
-      isTemplate: false,
       isActive: true,
     },
     select: { id: true },

@@ -11,17 +11,20 @@ type AuditEntry = {
 };
 
 export async function logAdminAudit(entry: AuditEntry) {
+  const payload = {
+    type: "admin_audit",
+    timestamp: new Date().toISOString(),
+    ...entry,
+  };
+
+  // Emit structured JSON to stdout so containerized deployments retain audit logs.
+  console.info(JSON.stringify(payload));
+
   try {
     const logsDir = path.join(process.cwd(), "logs");
     await mkdir(logsDir, { recursive: true });
-
-    const payload = {
-      timestamp: new Date().toISOString(),
-      ...entry,
-    };
-
     await appendFile(path.join(logsDir, "admin-audit.log"), `${JSON.stringify(payload)}\n`, "utf8");
   } catch (error) {
-    console.error("[admin-audit] log write failed", error);
+    console.error("[admin-audit] file write failed", error);
   }
 }

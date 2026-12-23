@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { logAdminAudit } from "@/lib/admin-audit";
+import { getActiveYear } from "@/lib/edition";
 import { composeCard, resolveQrBuffer } from "@/lib/id-cards/compose-card";
 import { createRateLimiter } from "@/lib/rate-limit";
 // pdfkit is a CommonJS module; cast via require to avoid ESM interop issues
@@ -73,11 +74,12 @@ export async function GET(request: Request) {
     ? (typeParam as RegType)
     : undefined;
 
-  // ── Fetch eligible participants ───────────────────────────────────────────
+  // ── Fetch eligible participants for the active year ───────────────────────
+  const activeYear = getActiveYear();
   const users = await prisma.user.findMany({
     where: {
       shacklesId: { not: null },
-      payment: { is: { status: "VERIFIED" } },
+      payment: { is: { status: "VERIFIED", year: activeYear } },
       ...(registrationType ? { registrationType } : {}),
     },
     select: {
@@ -154,9 +156,8 @@ export async function GET(request: Request) {
     },
   });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
     console.error("[id-cards/export]", err);
-    return new Response(JSON.stringify({ error: message }), {
+    return new Response(JSON.stringify({ error: "Failed to export ID cards." }), {
       status: 500,
       headers: { "Content-Type": "application/json" },
     });

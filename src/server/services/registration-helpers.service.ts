@@ -200,11 +200,10 @@ export function generateQRToken(): string {
  * Generate a short join code for team invitations
  */
 export function generateJoinCode(): string {
-  // Generate a 6-8 character alphanumeric code
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   let code = "";
   for (let i = 0; i < 6; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length));
+    code += chars.charAt(crypto.randomInt(0, chars.length));
   }
   return code;
 }

@@ -1,33 +1,23 @@
 /* eslint-disable react-hooks/incompatible-library */
 'use client'
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { registerOnSpotParticipant } from '@/server/actions/onspot-user-registration';
 import { compressImage } from '@/lib/compress-image';
+import { PASS_OPTIONS } from '@/lib/pricing';
 import { onspotRegistrationSchema, type OnspotRegistrationData } from '@/lib/schemas/onspot-registration-schema';
 import Autocomplete from '@/components/ui/Autocomplete';
-
-type PaymentUploadResponse = {
-  proofUrl?: string;
-  proofPath?: string;
-  error?: string;
-};
 
 const YEARS = ['I', 'II', 'III', 'IV'] as const;
 const COLLEGES = ["ACGCET", "PSG Tech", "CIT", "GCE Salem", "Anna University"];
 const DEPARTMENTS = ["Mechanical", "CSE", "ECE", "EEE", "Civil"];
-const PASS_TYPES = [
-  { id: 'GENERAL', label: 'General', price: 500 },
-  { id: 'WORKSHOP', label: 'Workshop', price: 300 },
-  { id: 'COMBO', label: 'Combo', price: 800 },
-] as const;
 
 export default function OnSpotRegistrationForm() {
   const [loading, setLoading] = useState(false);
-  const [uploadingProof, setUploadingProof] = useState(false);
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
@@ -68,7 +58,14 @@ export default function OnSpotRegistrationForm() {
 
   const registrationType = watch('registrationType');
   const paymentChannel = watch('paymentChannel');
-  const proofUrl = watch('proofUrl');
+
+  useEffect(() => {
+    return () => {
+      if (proofPreviewUrl) {
+        URL.revokeObjectURL(proofPreviewUrl);
+      }
+    };
+  }, [proofPreviewUrl]);
 
   const handleProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -76,43 +73,27 @@ export default function OnSpotRegistrationForm() {
 
     try {
       setCompressingProof(true);
-      const compressed = await compressImage(file);
-      setCompressingProof(false);
-
-      setUploadingProof(true);
       setError('');
-
-      const payload = new FormData();
-      payload.append('file', compressed);
-
-      const response = await fetch('/api/upload/payment-proof', {
-        method: 'POST',
-        body: payload,
-      });
-
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as PaymentUploadResponse;
-        throw new Error(body?.error || 'Failed to upload proof');
+      const compressed = await compressImage(file);
+      if (proofPreviewUrl) {
+        URL.revokeObjectURL(proofPreviewUrl);
       }
-
-      const body = (await response.json()) as PaymentUploadResponse;
-      setValue('proofUrl', body.proofUrl || '', { shouldValidate: true });
-      setValue('proofPath', body.proofPath || '', { shouldValidate: true });
+      setProofFile(compressed);
+      setProofPreviewUrl(URL.createObjectURL(compressed));
     } catch (uploadError: unknown) {
       const message = uploadError instanceof Error ? uploadError.message : 'Unknown error';
-      setError(`Upload failed: ${message}`);
+      setError(`Image processing failed: ${message}`);
     } finally {
       setCompressingProof(false);
-      setUploadingProof(false);
     }
   };
 
-  const handlePassSelect = (typeId: (typeof PASS_TYPES)[number]['id']) => {
-    const selected = PASS_TYPES.find((type) => type.id === typeId);
+  const handlePassSelect = (typeId: (typeof PASS_OPTIONS)[number]['id']) => {
+    const selected = PASS_OPTIONS.find((type) => type.id === typeId);
     if (!selected) return;
 
     setValue('registrationType', selected.id, { shouldValidate: true });
-    setValue('amount', selected.price, { shouldValidate: true });
+    setValue('amount', selected.amount, { shouldValidate: true });
   };
 
   const handleAutocompleteChange = (name: string, value: string) => {
@@ -120,24 +101,60 @@ export default function OnSpotRegistrationForm() {
   };
 
   const onValidSubmit = async (data: OnspotRegistrationData) => {
+    if (data.paymentChannel === 'ONLINE' && !data.transactionId?.trim() && !proofFile) {
+      setError('For online payment, add a transaction ID or select a payment proof image.');
+      return;
+    }
+
     setLoading(true);
     setError('');
     setSuccessMessage('');
 
-    const result = await registerOnSpotParticipant({
-      ...data,
-      amount: Number(data.amount),
-    });
+    try {
+      const formData = new FormData();
+      formData.append('firstName', data.firstName);
+      formData.append('lastName', data.lastName);
+      formData.append('email', data.email);
+      formData.append('phone', data.phone);
+      formData.append('collegeName', data.collegeName);
+      formData.append('collegeLoc', data.collegeLoc);
+      formData.append('department', data.department);
+      formData.append('yearOfStudy', data.yearOfStudy);
+      formData.append('gender', data.gender);
+      formData.append('password', data.password);
+      formData.append('registrationType', data.registrationType);
+      formData.append('paymentChannel', data.paymentChannel);
+      formData.append('transactionId', data.transactionId || '');
+      formData.append('referralSource', data.referralSource || '');
+      formData.append('acceptedTerms', String(data.acceptedTerms));
+      if (proofFile) {
+        formData.append('proofFile', proofFile);
+      }
 
-    if (!result.success) {
-      setError(result.error || 'Failed to submit on-spot registration.');
+      const response = await fetch('/api/onspot-register', {
+        method: 'POST',
+        body: formData,
+      });
+      const result = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string };
+
+      if (!response.ok || !result.success) {
+        setError(result.error || 'Failed to submit on-spot registration.');
+        setLoading(false);
+        return;
+      }
+
+      if (proofPreviewUrl) {
+        URL.revokeObjectURL(proofPreviewUrl);
+      }
+      setProofFile(null);
+      setProofPreviewUrl(null);
+      setSuccessMessage('Registration submitted. Your account will be activated after admin payment verification.');
+      reset();
+    } catch {
+      setError('Failed to submit on-spot registration.');
+    } finally {
       setLoading(false);
-      return;
     }
-
-    setSuccessMessage('Registration submitted. Your account will be activated after admin payment verification.');
-    reset();
-    setLoading(false);
   };
 
   if (successMessage) {
@@ -258,7 +275,7 @@ export default function OnSpotRegistrationForm() {
       <div>
         <label className="mb-2 block text-sm font-semibold text-gray-700">Pass Type</label>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          {PASS_TYPES.map((type) => (
+          {PASS_OPTIONS.map((type) => (
             <button
               key={type.id}
               type="button"
@@ -270,7 +287,7 @@ export default function OnSpotRegistrationForm() {
             >
               <p className="font-semibold">{type.label}</p>
               <p className={`mt-1 text-sm ${registrationType === type.id ? 'text-green-300' : 'text-gray-500'}`}>
-                Rs {type.price}
+                Rs {type.amount}
               </p>
             </button>
           ))}
@@ -295,11 +312,11 @@ export default function OnSpotRegistrationForm() {
 
       <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
         <label className="block text-sm font-medium text-gray-700">Upload Payment Proof (optional for CASH)</label>
-        {proofUrl ? (
+        {proofFile && proofPreviewUrl ? (
           <div className="mt-3 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
-            <p>Proof uploaded successfully.</p>
-            <a href={proofUrl} target="_blank" rel="noreferrer" className="underline">
-              View uploaded proof
+            <p>Selected: {proofFile.name}</p>
+            <a href={proofPreviewUrl} target="_blank" rel="noreferrer" className="underline">
+              Preview selected proof
             </a>
           </div>
         ) : null}
@@ -310,9 +327,7 @@ export default function OnSpotRegistrationForm() {
           onChange={handleProofUpload}
           className="mt-3 block w-full text-sm text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-black file:px-4 file:py-2 file:text-sm file:font-semibold file:text-white hover:file:bg-gray-800"
         />
-        {compressingProof ? <p className="mt-2 text-xs text-gray-500">Compressing image...</p> : null}
-        {uploadingProof ? <p className="mt-2 text-xs text-gray-500">Uploading proof...</p> : null}
-        {errors.proofUrl && <p className="mt-1 text-xs text-red-500">{errors.proofUrl.message}</p>}
+        {compressingProof ? <p className="mt-2 text-xs text-gray-500">Processing image...</p> : null}
       </div>
 
       <div>
@@ -338,7 +353,7 @@ export default function OnSpotRegistrationForm() {
 
       <button
         type="submit"
-        disabled={loading || uploadingProof}
+        disabled={loading || compressingProof}
         className="w-full rounded-lg bg-black px-4 py-3 font-semibold text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-60"
       >
         {loading ? 'Submitting...' : 'Submit On-Spot Registration'}
