@@ -7,6 +7,7 @@ import { logAdminAudit } from "@/lib/admin-audit";
 import { getActiveYear } from "@/lib/edition";
 import { revalidatePublicEvents } from "@/lib/cached-queries";
 import { createRateLimiter } from "@/lib/rate-limit";
+import { normalizeTeamName } from "@/server/services/team-registration.service";
 import { EventParticipationMode, type Prisma } from "@prisma/client";
 
 const registrationsImportRateLimiter = createRateLimiter({
@@ -25,10 +26,6 @@ async function getAdminContext() {
 
 function normalizeName(name: string) {
   return name.trim().toUpperCase();
-}
-
-function normalizeTeamName(name: string) {
-  return name.trim().replace(/\s+/g, " ").toUpperCase();
 }
 
 function toTeamSize(value: string) {

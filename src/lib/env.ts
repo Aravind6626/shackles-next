@@ -1,9 +1,5 @@
-import { validateAndGetEnv, isFeatureEnabled as isFeatureFlagEnabled, getValidatedEnv } from "./env-validation";
+import { validateAndGetEnv } from "./env-validation";
 
-/**
- * Validate environment on first call
- * Throws if validation fails - this is the intended behavior for safe startup
- */
 let envValidated = false;
 
 function ensureValidated() {
@@ -14,8 +10,8 @@ function ensureValidated() {
 }
 
 /**
- * Get a required environment variable value
- * Validates all env vars on first call
+ * Get a required environment variable value.
+ * Validates all env vars on first call.
  */
 export function getRequiredEnv(name: string): string {
   ensureValidated();
@@ -27,18 +23,9 @@ export function getRequiredEnv(name: string): string {
 }
 
 /**
- * Validate all environment variables (Zod-based)
- * Throws with detailed error message if validation fails
- * Safe to call multiple times (caches result)
+ * Validate all environment variables (Zod-based).
+ * Throws with detailed error message if validation fails.
  */
 export function validateServerEnv() {
   ensureValidated();
-}
-
-/**
- * Check if scanner bulk team flow feature is enabled
- */
-export function isScannerBulkTeamFlowEnabled(): boolean {
-  ensureValidated();
-  return isFeatureFlagEnabled("ENABLE_SCANNER_BULK_TEAM_FLOW");
 }

@@ -8,36 +8,32 @@
 
 ---
 
-## Overview
+## Tech Stack
 
-**Shackles Symposium** is a Next.js full-stack web application designed to manage the end-to-end lifecycle of a college symposium (~300 participants): online & on-spot registrations, payment verification, QR passes, team management, abstract/paper submissions, judging & scoring, accommodation, admin dashboards, and an event-scoped RAG chatbot.
-
-## Architecture & Tech Stack
-
-- **App Framework:** Next.js (App Router, standalone output), React 19, TypeScript, Tailwind CSS v4
-- **Auth & RBAC:** NextAuth.js v5 (JWT + Credentials) with a single TypeScript role-permission map (`src/lib/permissions.ts`)
-- **Database & RAG:** PostgreSQL 16 with `pgvector` (`pgvector/pgvector:pg16`) via Prisma ORM (plus `rule_chunks` for semantic event rule retrieval)
-- **AI Chatbot:** Google Gemini (`@google/genai`) with embeddings retrieval restricted strictly to Shackles Symposium questions
-- **QR & Documents:** Inline PNG QR generation (`qrcode`), PDFKit ID card export, CSV import/export
-- **Email:** Hybrid transport — Resend in production with Nodemailer/SMTP for testing and fallback
-- **Storage:** DigitalOcean Spaces (S3-compatible) in production, local `storage/` directory in development
-- **Rate Limiting:** In-memory sliding/fixed-window limiter with expired-entry pruning (`src/lib/rate-limit.ts`)
-- **Live Updates:** Visibility-aware polling (`LiveSyncRefresher`)
-- **Testing & CI:** Vitest, Playwright, GitHub Actions
+| Component | Technology |
+| --- | --- |
+| Frontend & backend | Next.js (App Router) |
+| Hosting | Vercel |
+| ORM | Prisma |
+| Database | Supabase PostgreSQL |
+| Object storage | Cloudflare R2 |
+| Authentication | Auth.js (NextAuth v5) |
+| AI chatbot | Gemini API (`@google/genai`) |
+| Vector search | PostgreSQL + `pgvector` |
+| Email | Resend (SMTP/Nodemailer for testing & fallback) |
+| CI/CD | GitHub Actions |
+| Monitoring | Sentry |
+| Source control | GitHub |
 
 ## Local Development
-
-### Prerequisites
-- Node.js `20.x`
-- Docker & Docker Compose (for local PostgreSQL + `pgvector`)
 
 ### 1. Environment Setup
 ```bash
 cp .env.example .env.local
 ```
-Configure `SESSION_SECRET`, `AUTH_SECRET`, and (for the AI chatbot) `GEMINI_API_KEY`.
+Set `SESSION_SECRET`, `AUTH_SECRET`, and (for the AI chatbot) `GEMINI_API_KEY`. Local dev defaults to `STORAGE_PROVIDER=local`.
 
-### 2. Start PostgreSQL (`pgvector/pgvector:pg16`)
+### 2. Start Local PostgreSQL (`pgvector/pgvector:pg16`)
 ```bash
 docker compose up -d db
 ```
@@ -56,15 +52,6 @@ npm run dev
 ```
 Visit `http://localhost:3000`.
 
-## Deployment
+## Deployment (Vercel + Supabase + Cloudflare R2)
 
-The app deploys as a single Docker container (`Dockerfile`) plus a managed PostgreSQL 16 database with `pgvector`. See [DEPLOYMENT.md](./DEPLOYMENT.md) and [app.yaml](./app.yaml).
-
-## Testing
-
-```bash
-npm test          # Vitest unit & integration tests
-npm run test:e2e  # Playwright E2E tests
-npm run lint      # ESLint
-npx tsc --noEmit  # Typecheck
-```
+See [DEPLOYMENT.md](./DEPLOYMENT.md).

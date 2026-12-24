@@ -65,13 +65,14 @@ async function acquireTeamLock(
 }
 
 export function normalizeTeamName(name: string) {
-  return name.trim().replace(/\s+/g, " ").toUpperCase();
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 export function validateTeamName(name: string, normalizedName: string): { isValid: boolean; error?: string; reason?: string } {
-  const NAME_REGEX = /^[A-Z0-9 _-]{3,40}$/;
+  const candidate = normalizedName.toLowerCase();
+  const NAME_REGEX = /^[a-z0-9 _-]{3,40}$/;
 
-  if (!NAME_REGEX.test(normalizedName)) {
+  if (!NAME_REGEX.test(candidate)) {
     return {
       isValid: false,
       reason: "INVALID_TEAM_NAME",
@@ -79,10 +80,10 @@ export function validateTeamName(name: string, normalizedName: string): { isVali
     };
   }
 
-  const bannedWords = ["TEST", "ADMIN", "FUCK", "SHIT", "DUMMY", "BITCH", "CUNT", "MODERATOR", "ROOT"];
+  const bannedWords = ["test", "admin", "fuck", "shit", "dummy", "bitch", "cunt", "moderator", "root"];
   for (const word of bannedWords) {
     const regex = new RegExp(`\\b${word}\\b`);
-    if (regex.test(normalizedName)) {
+    if (regex.test(candidate)) {
       return {
         isValid: false,
         reason: "INAPPROPRIATE_TEAM_NAME",

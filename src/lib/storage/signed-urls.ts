@@ -1,5 +1,5 @@
-import { createSpacesSignedGetUrl } from "@/lib/digitalocean/spaces";
-import { getStorageProvider, shouldUseDigitalOcean, shouldUseLocal } from "@/lib/storage-provider";
+import { createR2SignedGetUrl } from "@/lib/r2";
+import { getStorageProvider, shouldUseR2, shouldUseLocal } from "@/lib/storage-provider";
 
 const LOCAL_ROUTE_BY_BUCKET: Record<string, string> = {
   "payment-proofs": "/api/files/payment-proof",
@@ -19,12 +19,12 @@ async function createSignedUrl(bucket: string, rawPath: string, expiresIn = 300)
     const storageProvider = getStorageProvider();
 
     if (normalizedPath.startsWith("http://") || normalizedPath.startsWith("https://")) {
-      if (shouldUseDigitalOcean(storageProvider)) {
+      if (shouldUseR2(storageProvider)) {
         try {
           const parsed = new URL(normalizedPath);
           const key = stripBucketPrefix(bucket, decodeURIComponent(parsed.pathname || ""));
           if (key) {
-            return createSpacesSignedGetUrl(`${bucket}/${key}`, expiresIn);
+            return createR2SignedGetUrl(`${bucket}/${key}`, expiresIn);
           }
         } catch {
           return null;
@@ -46,8 +46,8 @@ async function createSignedUrl(bucket: string, rawPath: string, expiresIn = 300)
       return `${appUrl}${localRoute}/${relativeWithinBucket}`;
     }
 
-    if (shouldUseDigitalOcean(storageProvider)) {
-      return createSpacesSignedGetUrl(`${bucket}/${relativeWithinBucket}`, expiresIn);
+    if (shouldUseR2(storageProvider)) {
+      return createR2SignedGetUrl(`${bucket}/${relativeWithinBucket}`, expiresIn);
     }
 
     return null;

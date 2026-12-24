@@ -27,7 +27,7 @@ export default function KitDistributionScanner() {
     async function fetchInitialCount() {
       const res = await getKitsIssuedCount()
       if (res.success) {
-        setScannedToday(res.count)
+        setScannedToday(res.data.count)
       }
     }
     fetchInitialCount()

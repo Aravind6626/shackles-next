@@ -4,7 +4,7 @@ import path from "path";
 import QRCode from "qrcode";
 import { prisma } from "@/lib/prisma";
 import { getStorageProvider, shouldUseLocal } from "@/lib/storage-provider";
-import { uploadToSpaces, resolveSpacesPublicUrlFromCdn } from "@/lib/digitalocean/spaces";
+import { uploadToR2, resolveR2PublicUrl } from "@/lib/r2";
 import { encodeQrPayload } from "@/server/services/qr.service";
 import { safeLogInfo, safeLogError } from "@/lib/safe-log";
 
@@ -18,7 +18,7 @@ export interface GenerateQrInput {
 
 /**
  * Generates a participant QR code PNG inline (no queue worker needed at ~300 participants),
- * persists it to local storage or DigitalOcean Spaces, updates user.qrPath, and sends
+ * persists it to local storage or Cloudflare R2, updates user.qrPath, and sends
  * the payment verification email (non-fatal on email failure).
  */
 export async function generateAndDeliverParticipantQr(input: GenerateQrInput) {
@@ -53,14 +53,13 @@ export async function generateAndDeliverParticipantQr(input: GenerateQrInput) {
     await fs.mkdir(fileDir, { recursive: true });
     await fs.writeFile(path.join(fileDir, fileName), qrBuffer);
   } else {
-    await uploadToSpaces({
+    await uploadToR2({
       key: relativeKey,
       body: qrBuffer,
       contentType: "image/png",
       upsert: true,
-      acl: "public-read",
     });
-    qrImageUrl = resolveSpacesPublicUrlFromCdn(relativeKey) ?? undefined;
+    qrImageUrl = resolveR2PublicUrl(relativeKey) ?? undefined;
   }
 
   await prisma.user.update({

@@ -3,11 +3,12 @@ import { NextResponse } from "next/server";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
-import { getStorageProvider, shouldUseDigitalOcean, shouldUseLocal } from "@/lib/storage-provider";
-import { uploadToSpaces } from "@/lib/digitalocean/spaces";
+import { getStorageProvider, shouldUseR2, shouldUseLocal } from "@/lib/storage-provider";
+import { uploadToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/auth";
 import { createRateLimiter, getClientIdentifier } from "@/lib/rate-limit";
+import { buildPaperSubmissionPath } from "@/lib/paper-submission-path";
 
 const paperUploadRateLimiter = createRateLimiter({
   maxRequests: 5,
@@ -145,14 +146,20 @@ export async function POST(request: Request) {
     }
 
     const filename = `${fileType}_${randomUUID()}.${extension}`;
-    const relativeWithinBucket = `${strEventId}/${strTeamId}/${filename}`;
-    const storagePath = `paper-submissions/${relativeWithinBucket}`;
+    const { eventSlug, teamSlug, relativeWithinBucket, storagePath } =
+      buildPaperSubmissionPath({
+        eventName: team.event.name,
+        eventId: strEventId,
+        teamName: team.name,
+        teamId: strTeamId,
+        filename,
+      });
     const storageProvider = getStorageProvider();
 
     let storedReference = "";
     if (shouldUseLocal(storageProvider)) {
       const storageRoot = path.resolve(process.cwd(), "storage", "uploads", "paper-submissions");
-      const fileDir = path.resolve(storageRoot, strEventId, strTeamId);
+      const fileDir = path.resolve(storageRoot, eventSlug, teamSlug);
       const filePath = path.resolve(fileDir, filename);
 
       if (!filePath.startsWith(storageRoot + path.sep)) {
@@ -162,8 +169,8 @@ export async function POST(request: Request) {
       await fs.mkdir(fileDir, { recursive: true });
       await fs.writeFile(filePath, bytes);
       storedReference = `/api/files/paper-submission/${relativeWithinBucket}`;
-    } else if (shouldUseDigitalOcean(storageProvider)) {
-      await uploadToSpaces({
+    } else if (shouldUseR2(storageProvider)) {
+      await uploadToR2({
         key: storagePath,
         body: bytes,
         contentType: MIME_TYPES[extension],

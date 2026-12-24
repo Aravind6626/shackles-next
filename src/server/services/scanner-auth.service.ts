@@ -8,7 +8,7 @@
 
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
-import { Permission } from "@prisma/client";
+import { Permission } from "@/lib/permissions";
 
 type ScannerAuthResult =
   | { ok: true; actor: { id: string; email: string; role: string } }

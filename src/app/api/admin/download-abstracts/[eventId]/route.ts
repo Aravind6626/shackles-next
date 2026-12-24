@@ -5,7 +5,7 @@ import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { assertAdminOrCoordinator } from "@/server/actions/paper-submission";
 import { prisma } from "@/lib/prisma";
 import { createRateLimiter, getClientIdentifier } from "@/lib/rate-limit";
-import { getSpacesClient, getSpacesConfig } from "@/lib/digitalocean/spaces";
+import { getR2Client, getR2Config } from "@/lib/r2";
 
 export const dynamic = "force-dynamic";
 
@@ -18,8 +18,8 @@ const downloadAbstractsRateLimiter = createRateLimiter({
 function getAllowedStorageHosts(): Set<string> {
   const hosts = new Set<string>();
   const candidates = [
-    process.env.DO_SPACES_ENDPOINT,
-    process.env.DO_SPACES_CDN_BASE_URL,
+    process.env.R2_ENDPOINT,
+    process.env.R2_PUBLIC_BASE_URL,
     process.env.NEXT_PUBLIC_APP_URL,
   ];
   for (const raw of candidates) {
@@ -38,7 +38,7 @@ function isTrustedHttpUrl(rawUrl: string): boolean {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
     const host = parsed.hostname.toLowerCase();
-    if (host.endsWith(".digitaloceanspaces.com")) return true;
+    if (host.endsWith(".r2.cloudflarestorage.com") || host.endsWith(".r2.dev")) return true;
     return getAllowedStorageHosts().has(host);
   } catch {
     return false;
@@ -154,8 +154,8 @@ export async function GET(
             // @ts-expect-error - Readable.fromWeb type mismatch with fetch body
             nodeStream = Readable.fromWeb(response.body);
           } else {
-            const client = getSpacesClient();
-            const config = getSpacesConfig();
+            const client = getR2Client();
+            const config = getR2Config();
             const command = new GetObjectCommand({
               Bucket: config.bucket,
               Key: sub.abstractUrl,

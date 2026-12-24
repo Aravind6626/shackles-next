@@ -3,7 +3,6 @@
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { getActiveYear } from "@/lib/edition";
-import { isScannerBulkTeamFlowEnabled } from "@/lib/env";
 import { logAdminAudit } from "@/lib/admin-audit";
 import { getSession, checkCanManageRegistrations, checkEventStaff } from "@/lib/session";
 import { createRateLimiter } from "@/lib/rate-limit";
@@ -21,7 +20,8 @@ import { decodeQrPayload } from "@/server/services/qr.service";
 import { processQRScan } from "@/server/services/qr-management.service";
 import { canAccessEventCategory, ensureNoTimeClash } from "@/server/services/registration-helpers.service";
 import { executeSafeAction } from "@/lib/safe-action";
-import { Permission, Role, TeamMemberRole } from "@prisma/client";
+import { Permission } from "@/lib/permissions";
+import { Role, TeamMemberRole } from "@prisma/client";
 
 // --- 1. SCAN LOGIC (For Volunteers) ---
 // Input: Scanned QR Token string
@@ -323,7 +323,9 @@ export async function getScannerJoinableTeams(input: {
   try {
     const activeYear = getActiveYear();
     const normalizedEventName = input.eventName.trim();
-    const normalizedQuery = (input.query || '').trim().toUpperCase();
+    const trimmedQuery = (input.query || '').trim();
+    const normalizedQuery = trimmedQuery.toLowerCase();
+    const normalizedCodeQuery = trimmedQuery.toUpperCase();
 
     if (!normalizedEventName) {
       return [] as Array<{
@@ -359,7 +361,7 @@ export async function getScannerJoinableTeams(input: {
           ? {
               OR: [
                 { nameNormalized: { contains: normalizedQuery } },
-                { teamCode: { contains: normalizedQuery } },
+                { teamCode: { contains: normalizedCodeQuery } },
               ],
             }
           : {}),
@@ -466,7 +468,7 @@ async function logScannerBulkAudit(input: {
 
 export async function getScannerBulkTeamFlowStatus() {
   return {
-    enabled: isScannerBulkTeamFlowEnabled(),
+    enabled: true,
   };
 }
 
@@ -485,7 +487,7 @@ export async function getScannerStepStatus(token: string) {
     data: {
       participant,
       availableFunctions: ["MARK_ATTENDANCE", "ISSUE_KIT", "QUICK_REGISTER", "TEAM_REGISTRATION"],
-      bulkFlowEnabled: isScannerBulkTeamFlowEnabled(),
+      bulkFlowEnabled: true,
     },
   };
 }
@@ -498,16 +500,8 @@ export async function validateTeamRegistration(input: {
   operationId?: string;
 }) {
   const session = await getSession();
-  if (!session?.userId || (session.role !== 'ADMIN' && session.role !== 'STAFF' && session.role !== 'COORDINATOR')) {
+  if (!session?.userId || (session.role !== 'ADMIN' && session.role !== 'COORDINATOR')) {
     return { success: false, reason: "UNAUTHORIZED", error: "Unauthorized access" };
-  }
-
-  if (!isScannerBulkTeamFlowEnabled()) {
-    return {
-      success: false,
-      reason: "FEATURE_DISABLED",
-      error: "Bulk team registration is disabled.",
-    };
   }
 
   let validationResult: Awaited<ReturnType<typeof bulkRegisterTeamByShacklesIds>> | null = null;
@@ -569,30 +563,11 @@ export async function scannerBulkRegisterTeam(input: {
   operationId?: string;
 }) {
   const session = await getSession();
-  if (!session?.userId || (session.role !== 'ADMIN' && session.role !== 'STAFF' && session.role !== 'COORDINATOR')) {
+  if (!session?.userId || (session.role !== 'ADMIN' && session.role !== 'COORDINATOR')) {
     return { success: false, reason: "UNAUTHORIZED", error: "Unauthorized access" };
   }
 
   try {
-    if (!isScannerBulkTeamFlowEnabled()) {
-      await logScannerBulkAudit({
-        status: "FAILED",
-        target: input.eventName,
-        details: {
-          reason: "FEATURE_DISABLED",
-          teamName: input.teamName,
-          lockTeam: Boolean(input.lockTeam),
-          submittedMemberCount: Array.isArray(input.memberShacklesIds) ? input.memberShacklesIds.length : 0,
-        },
-      });
-
-      return {
-        success: false,
-        reason: "FEATURE_DISABLED",
-        error: "Bulk team registration is disabled. Use legacy team actions.",
-      };
-    }
-
     const normalizedIds = parseUniqueShacklesIds(Array.isArray(input.memberShacklesIds) ? input.memberShacklesIds : []);
     if (normalizedIds.length === 0) {
       return { success: false, reason: "INVALID_INPUT", error: "Enter at least one Shackles ID." };

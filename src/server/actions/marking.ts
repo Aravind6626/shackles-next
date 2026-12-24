@@ -3,7 +3,8 @@
 import { prisma } from '@/lib/prisma'
 import { executeSafeAction } from '@/lib/safe-action'
 import { getSession } from '@/lib/session'
-import { Permission, Role } from '@prisma/client'
+import { Permission } from '@/lib/permissions'
+import { Role } from '@prisma/client'
 import { z } from 'zod'
 
 // Validation schemas

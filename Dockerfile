@@ -31,6 +31,7 @@ RUN npx prisma generate
 
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
+ENV STANDALONE=true
 
 # Build-time dummy values so Next.js config evaluation does not throw.
 # Real secrets are injected at runtime via environment variables.

@@ -1,4 +1,21 @@
-import { Role, Permission } from "@prisma/client";
+import { Role } from "@prisma/client";
+
+/**
+ * Application permission constants.
+ * Defined here rather than imported from @prisma/client because Prisma 5 omits
+ * enums that are not referenced by any model field.
+ */
+export const Permission = {
+  SCAN_ATTENDANCE: "SCAN_ATTENDANCE",
+  SCAN_KIT: "SCAN_KIT",
+  ONSPOT_INDIVIDUAL_REG: "ONSPOT_INDIVIDUAL_REG",
+  ONSPOT_TEAM_REG: "ONSPOT_TEAM_REG",
+  MANAGE_TEAMS: "MANAGE_TEAMS",
+  MANAGE_SCORES: "MANAGE_SCORES",
+  MANAGE_SUBMISSIONS: "MANAGE_SUBMISSIONS",
+} as const;
+
+export type Permission = (typeof Permission)[keyof typeof Permission];
 
 /**
  * Mapping of Roles to their assigned Permissions.

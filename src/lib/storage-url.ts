@@ -1,5 +1,5 @@
-import { getStorageProvider, shouldUseDigitalOcean } from "./storage-provider";
-import { createSpacesSignedGetUrl } from "./digitalocean/spaces";
+import { getStorageProvider, shouldUseR2 } from "./storage-provider";
+import { createR2SignedGetUrl } from "./r2";
 
 /**
  * Resolves an abstract/presentation storage reference into an actionable URL.
@@ -14,9 +14,9 @@ export async function getDownloadUrl(pathOrUrl: string | null | undefined): Prom
 
   const storageProvider = getStorageProvider();
 
-  if (shouldUseDigitalOcean(storageProvider)) {
+  if (shouldUseR2(storageProvider)) {
     try {
-      return await createSpacesSignedGetUrl(pathOrUrl, 3600);
+      return await createR2SignedGetUrl(pathOrUrl, 3600);
     } catch (err) {
       console.error("Error generating signed URL for key:", pathOrUrl, err);
       return null;

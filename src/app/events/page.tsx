@@ -7,21 +7,18 @@ const eventCategories = [
   {
     id: "technical",
     title: "Technical Events",
-    description: "Admin-managed technical challenges",
     icon: "■",
     color: "pink",
   },
   {
     id: "non-technical",
     title: "Non-Technical Events",
-    description: "Admin-managed creative challenges",
     icon: "○",
     color: "cyan",
   },
   {
     id: "special",
     title: "Special Events",
-    description: "Admin-managed unique experiences",
     icon: "△",
     color: "green",
   },
@@ -136,8 +133,6 @@ export default async function Events({
                 </div>
               </div>
             </div>
-
-            <p className="text-sm text-gray-700">{category.description}</p>
 
             <div className={`mt-auto flex items-center gap-2 ${textColorMap[category.color as keyof typeof textColorMap]} font-semibold uppercase text-sm`}>
               <span>EXPLORE</span>

@@ -7,7 +7,7 @@ import { prisma } from '@/lib/prisma'
 import { Role, StaffRole } from '@prisma/client'
 import { logAdminAudit } from '@/lib/admin-audit'
 import { executeSafeAction } from '@/lib/safe-action'
-import { Permission } from '@prisma/client'
+import { Permission } from '@/lib/permissions'
 
 import { indianPhoneSchema } from '@/lib/validation/phone'
 

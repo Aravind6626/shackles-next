@@ -27,7 +27,7 @@
 
 | Component | Technology | Details |
 |-----------|-----------|---------|
-| **Database** | [PostgreSQL](https://www.postgresql.org/) | `15-alpine` (local), `16` (CI) |
+| **Database** | [Supabase PostgreSQL](https://supabase.com/) + `pgvector` | `pgvector/pgvector:pg16` (local/CI) |
 | **ORM** | [Prisma](https://www.prisma.io/) | `^5.19.1` |
 | **Adapter** | `@prisma/client` | `^5.19.1` |
 
@@ -82,15 +82,15 @@ APPLICANT → PARTICIPANT → VOLUNTEER → COORDINATOR → ADMIN
 
 | Component | Technology | Details |
 |-----------|-----------|---------|
-| **Object Storage** | [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces) (S3-compatible) | Production |
-| **Local Storage** | File system (`storage/`) | Development |
+| **Object Storage** | [Cloudflare R2](https://developers.cloudflare.com/r2/) (S3-compatible) | Production (`STORAGE_PROVIDER=r2`) |
+| **Local Storage** | File system (`storage/`) | Development (`STORAGE_PROVIDER=local`) |
 | **AWS SDK** | `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` | `^3.888.0` |
-| **Image Processing** | [sharp](https://sharp.pixelplumbing.com/) | `^0.34.5` |
+| **Image Processing** | [sharp](https://sharp.pixelplumbing.com/) | `^0.35.6` |
 | **Client Compression** | [browser-image-compression](https://github.com/nicolo-ribaudo/browser-image-compression) | `^2.0.2` |
 
-- Configurable via `STORAGE_PROVIDER` env (`local` | `digitalocean`)
-- CDN support via `DO_SPACES_CDN_BASE_URL`
-- Presigned URL uploads
+- Configurable via `STORAGE_PROVIDER` env (`local` | `r2`)
+- Public URL support for QR email images via `R2_PUBLIC_BASE_URL`
+- Presigned URLs for private payment proofs and paper submissions
 
 ---
 
@@ -196,9 +196,9 @@ APPLICANT → PARTICIPANT → VOLUNTEER → COORDINATOR → ADMIN
 
 | Workflow | Trigger | Jobs |
 |----------|---------|------|
-| **CI** (`ci.yml`) | Push to `main`/`dev`, PRs | Lint → Typecheck → Unit Tests → Build → Migration drift check → Governance checks |
-| **E2E** | After `quality` job (PRs + main) | Playwright E2E with PostgreSQL 16 service container |
-| **Deploy** (`deploy.yml`) | After CI succeeds on `main` | Docker build → Push to DO Container Registry → Trigger App Platform redeploy |
+| **CI** (`ci.yml`) | Push to `main`/`dev`, PRs | Lint → Typecheck → Unit Tests → Build → Migration drift check |
+| **E2E** | After `quality` job (when `tests/e2e/**/*.spec.ts` exists) | Playwright E2E with PostgreSQL 16 + `pgvector` service container |
+| **Hosting** | Vercel | Auto-deploys from GitHub using `vercel.json` |
 
 ---
 
@@ -206,11 +206,10 @@ APPLICANT → PARTICIPANT → VOLUNTEER → COORDINATOR → ADMIN
 
 | Component | Technology | Details |
 |-----------|-----------|---------|
-| **Container** | [Docker](https://www.docker.com/) | Multi-stage build (deps → builder → runner) |
-| **Base Image** | `node:20-alpine` | — |
-| **Hosting** | [DigitalOcean App Platform](https://www.digitalocean.com/products/app-platform) | Container-based |
-| **Container Registry** | [DigitalOcean Container Registry](https://www.digitalocean.com/products/container-registry) | — |
-| **Object Storage** | DigitalOcean Spaces (S3-compatible) | CDN-enabled |
+| **Hosting** | [Vercel](https://vercel.com/) | Serverless Next.js (`vercel.json`) |
+| **Database** | [Supabase PostgreSQL](https://supabase.com/) | With `pgvector` extension |
+| **Object Storage** | [Cloudflare R2](https://developers.cloudflare.com/r2/) | S3-compatible (`src/lib/r2.ts`) |
+| **Monitoring** | [Sentry](https://sentry.io/) | Client, server & edge SDKs |
 | **Local Dev** | Docker Compose | PostgreSQL 16 (`pgvector/pgvector:pg16`) |
 
 ### Docker Build
@@ -244,7 +243,6 @@ Stage 3 (runner)  → Standalone server (non-root user)
 
 | Script | Command | Purpose |
 |--------|---------|---------|
-| DB Cleanup | `npm run db:cleanup` | Remove stale/orphaned records |
 | DB Seed | `npm run db:seed` | Seed dev database |
 
 ---

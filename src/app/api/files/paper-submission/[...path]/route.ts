@@ -36,14 +36,32 @@ export async function GET(
       return NextResponse.json({ error: "Invalid file path." }, { status: 400 });
     }
 
-    const [eventId, teamId] = segments;
-
     const hasTraversal = segments.some(
       (seg) => !seg || seg === ".." || seg === "." || seg.includes("/") || seg.includes("\\")
     );
     if (hasTraversal) {
       return NextResponse.json({ error: "Invalid file path." }, { status: 400 });
     }
+
+    const relativePath = segments.join("/");
+    const localRef = `/api/files/paper-submission/${relativePath}`;
+    const r2Ref = `paper-submissions/${relativePath}`;
+
+    const submission = await prisma.paperSubmission.findFirst({
+      where: {
+        OR: [
+          { abstractUrl: { in: [localRef, r2Ref] } },
+          { presentationUrl: { in: [localRef, r2Ref] } },
+        ],
+      },
+      select: { eventId: true, teamId: true },
+    });
+
+    if (!submission) {
+      return NextResponse.json({ error: "File not found." }, { status: 404 });
+    }
+
+    const { eventId, teamId } = submission;
 
     const userRole = session.user.role;
     if (userRole === "ADMIN") {

@@ -19,43 +19,54 @@ const activePublicDomainHost = activePublicDomain
     })()
     : "";
 
-// DO Spaces endpoint host, derived from DO_SPACES_ENDPOINT
-// e.g. DO_SPACES_ENDPOINT=https://shackles-dev.sgp1.digitaloceanspaces.com
-const doSpacesEndpointHost = process.env.DO_SPACES_ENDPOINT
-    ? (() => {
+// Cloudflare R2 endpoint host (derived from R2_ENDPOINT or R2_ACCOUNT_ID)
+const r2EndpointHost = (() => {
+  const raw =
+    process.env.R2_ENDPOINT ||
+    (process.env.R2_ACCOUNT_ID
+      ? `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
+      : "");
+  if (!raw) return "";
+  try {
+    return new URL(raw).hostname;
+  } catch {
+    return "";
+  }
+})();
+
+// Cloudflare R2 public base URL host (optional r2.dev or custom domain)
+const r2PublicHost = process.env.R2_PUBLIC_BASE_URL
+  ? (() => {
       try {
-        return new URL(process.env.DO_SPACES_ENDPOINT).hostname;
+        return new URL(process.env.R2_PUBLIC_BASE_URL).hostname;
       } catch {
         return "";
       }
     })()
-    : "";
+  : "";
 
 // Canonical list of remote hosts that we trust for images
 const remoteHosts = Array.from(
-    new Set(
-        [
-          // CDN host (optional, used when DO_SPACES_CDN_BASE_URL is configured)
-          "shackles-dev.sgp1.cdn.digitaloceanspaces.com",
+  new Set(
+    [
+      // Avatars
+      "ui-avatars.com",
 
-          // Avatars and external QR images
-          "ui-avatars.com",
-          "api.qrserver.com",
+      // App public domain (NEXT_PUBLIC_APP_URL / ACTIVE_PUBLIC_DOMAIN)
+      activePublicDomainHost,
 
-          // App public domain (NEXT_PUBLIC_APP_URL / ACTIVE_PUBLIC_DOMAIN)
-          activePublicDomainHost,
-
-          // Raw DO Spaces endpoint host derived from DO_SPACES_ENDPOINT
-          // e.g. shackles-dev.sgp1.digitaloceanspaces.com
-          doSpacesEndpointHost,
-        ].filter(Boolean)
-    )
+      // Cloudflare R2 hosts
+      r2EndpointHost,
+      r2PublicHost,
+    ].filter(Boolean)
+  )
 );
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  // 0. Standalone output — required for Docker / container deployments.
-  output: "standalone",
+  // 0. Standalone output only when explicitly requested (e.g. Docker builds).
+  // Vercel handles Next.js deployment packaging natively.
+  ...(process.env.STANDALONE === "true" ? { output: "standalone" } : {}),
 
   // 1. Image & Optimization Settings
   images: {
@@ -105,16 +116,23 @@ const nextConfig = {
         ? "'self' 'unsafe-inline' 'unsafe-eval'"
         : "'self' 'unsafe-inline'";
 
+    // Only emit upgrade-insecure-requests on HTTPS production deployments
+    // (sending it on http://localhost upgrades CSS/JS/font requests to broken https://).
+    const isLocalHttpApp =
+      /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(
+        process.env.NEXT_PUBLIC_APP_URL || ""
+      );
+    const shouldUpgradeInsecure = !isDev && !isLocalHttpApp;
+
     const csp = [
       "default-src 'self'",
       `script-src ${scriptSrc}`,
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      // Allow images from self, data, blob, the canonical set of remoteHosts,
-      // and any DigitalOcean Spaces buckets (for presigned URLs)
-      `img-src 'self' data: blob: ${imgSrcHosts} https://*.digitaloceanspaces.com`,
+      // Allow images from self, data, blob, remoteHosts, and Cloudflare R2
+      `img-src 'self' data: blob: ${imgSrcHosts} https://*.r2.cloudflarestorage.com https://*.r2.dev`,
       "font-src 'self' https://fonts.gstatic.com",
-      // Allow XHR/WebSocket/fetch to these origins (DO Spaces + QR API, etc.)
-      "connect-src 'self' blob: https://api.qrserver.com https://*.googleapis.com https://*.digitaloceanspaces.com https://sgp1.digitaloceanspaces.com https://fastly.jsdelivr.net https://*.sentry.io",
+      // Allow XHR/WebSocket/fetch to these origins (R2 + Gemini + Sentry)
+      "connect-src 'self' blob: https://*.googleapis.com https://*.r2.cloudflarestorage.com https://*.r2.dev https://fastly.jsdelivr.net https://*.sentry.io",
       "media-src 'self' data:",
       "frame-src 'self' https://www.google.com",
       "worker-src 'self'",
@@ -122,7 +140,7 @@ const nextConfig = {
       "base-uri 'self'",
       "form-action 'self'",
       "frame-ancestors 'none'",
-      "upgrade-insecure-requests",
+      ...(shouldUpgradeInsecure ? ["upgrade-insecure-requests"] : []),
     ].join("; ");
 
     return [

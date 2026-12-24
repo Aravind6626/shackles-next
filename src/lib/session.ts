@@ -2,8 +2,8 @@ import 'server-only'
 import { auth, signOut } from '@/auth'
 import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
-import { Permission, Role } from '@prisma/client'
-import { hasPermission } from '@/lib/permissions'
+import { Role } from '@prisma/client'
+import { Permission, hasPermission } from '@/lib/permissions'
 
 /**
  * Auth.js v5 compatible session wrapper

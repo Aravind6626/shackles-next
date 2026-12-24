@@ -1,9 +1,13 @@
 const SENSITIVE_ENV_KEYS = [
   "DATABASE_URL",
+  "DIRECT_DATABASE_URL",
   "SESSION_SECRET",
-  "DO_SPACES_KEY",
-  "DO_SPACES_SECRET",
+  "AUTH_SECRET",
+  "R2_ACCESS_KEY_ID",
+  "R2_SECRET_ACCESS_KEY",
+  "RESEND_API_KEY",
   "SMTP_PASS",
+  "GEMINI_API_KEY",
 ] as const;
 
 export type LogMeta = Record<string, unknown>;

@@ -1,7 +1,7 @@
-import { Permission, Prisma, Role } from "@prisma/client";
+import { Prisma, Role } from "@prisma/client";
 import { ZodError } from "zod";
 import { getSession } from "@/lib/session";
-import { hasPermission } from "@/lib/permissions";
+import { Permission, hasPermission } from "@/lib/permissions";
 import * as Sentry from "@sentry/nextjs";
 
 export type ActionResponse<T> =

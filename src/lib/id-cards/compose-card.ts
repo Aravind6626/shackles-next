@@ -4,8 +4,7 @@ import { Readable } from "node:stream";
 import sharp from "sharp";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { getStorageProvider } from "@/lib/storage-provider";
-import { getSpacesClient } from "@/lib/digitalocean/spaces";
-import { getRequiredEnv } from "@/lib/env";
+import { getR2Client, getR2Config } from "@/lib/r2";
 
 // ─── Card dimensions at 300 PPI ──────────────────────────────────────────────
 // 6.3 cm × (300 / 2.54) = 744 px
@@ -50,18 +49,18 @@ async function streamToBuffer(stream: Readable): Promise<Buffer> {
 }
 
 /**
- * Download a QR code PNG from DigitalOcean Spaces using the S3 SDK.
- * @param key  Full object key as stored in DO Spaces (e.g. "qr-codes/2026/01/general/SH26GN001.png")
+ * Download a QR code PNG from Cloudflare R2 using the S3 SDK.
+ * @param key  Full object key as stored in R2 (e.g. "qr-codes/2026/01/general/SH26GN001.png")
  */
-async function fetchQrFromSpaces(key: string): Promise<Buffer | null> {
+async function fetchQrFromR2(key: string): Promise<Buffer | null> {
   try {
-    const bucket = getRequiredEnv("DO_SPACES_BUCKET");
-    const client = getSpacesClient();
-    const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+    const config = getR2Config();
+    const client = getR2Client();
+    const res = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
     if (!res.Body) return null;
     return streamToBuffer(res.Body as Readable);
   } catch (err) {
-    console.warn("[id-cards] DO fetch failed for key:", key, (err as Error).message);
+    console.warn("[id-cards] R2 fetch failed for key:", key, (err as Error).message);
     return null;
   }
 }
@@ -70,9 +69,9 @@ async function fetchQrFromSpaces(key: string): Promise<Buffer | null> {
  * Resolves the QR code PNG into a Buffer.
  *
  * Priority:
- *  1. DigitalOcean Spaces  — when STORAGE_PROVIDER=digitalocean and qrPath is set
- *  2. Local filesystem     — when STORAGE_PROVIDER=local and qrPath is set
- *  3. Remote URL fallback  — qrImageUrl (external QR generator API, etc.)
+ *  1. Cloudflare R2        — when STORAGE_PROVIDER=r2 and qrPath is set
+ *  2. Local filesystem     — when STORAGE_PROVIDER=local and qrPath is set (reads storage/)
+ *  3. Remote URL fallback  — qrImageUrl
  */
 export async function resolveQrBuffer(
     qrPath?: string | null,
@@ -82,21 +81,15 @@ export async function resolveQrBuffer(
     const provider = getStorageProvider();
 
     if (qrPath) {
-      if (provider === "digitalocean") {
-        // qrPath may be stored as "/uploads/qr-codes/..." (local style) or as
-        // the bare Spaces key "qr-codes/2026/...". Normalise to just the key part.
+      if (provider === "r2") {
         const key = qrPath
-            .replace(/^\/+/, "")                     // strip leading slashes
-            .replace(/^uploads\//, "");               // strip "uploads/" prefix if present
-        const buf = await fetchQrFromSpaces(key);
+            .replace(/^\/+/, "")
+            .replace(/^uploads\//, "");
+        const buf = await fetchQrFromR2(key);
         if (buf) return buf;
       } else {
-        // Local — read from public/
-        const absPath = path.join(
-            process.cwd(),
-            "public",
-            qrPath.replace(/^\//, "")
-        );
+        const cleanKey = qrPath.replace(/^\/+/, "").replace(/^uploads\//, "");
+        const absPath = path.join(process.cwd(), "storage", cleanKey);
         return await fs.readFile(absPath);
       }
     }

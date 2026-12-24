@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
-import { getStorageProvider, shouldUseDigitalOcean, shouldUseLocal } from "@/lib/storage-provider";
-import { uploadToSpaces } from "@/lib/digitalocean/spaces";
+import { getStorageProvider, shouldUseR2, shouldUseLocal } from "@/lib/storage-provider";
+import { uploadToR2 } from "@/lib/r2";
 
 export const MAX_PAYMENT_PROOF_BYTES = 4 * 1024 * 1024; // 4 MB
 
@@ -96,8 +96,8 @@ export async function validateAndStorePaymentProof(file: File): Promise<{
     };
   }
 
-  if (shouldUseDigitalOcean(storageProvider)) {
-    await uploadToSpaces({
+  if (shouldUseR2(storageProvider)) {
+    await uploadToR2({
       key: proofPath,
       body: sanitizedBuffer,
       contentType: "image/webp",

@@ -1,69 +1,40 @@
 # Deployment Guide: Shackles Symposium
 
-This application runs as a single Next.js container backed by PostgreSQL 16 with `pgvector` (used for both Prisma models and the RAG event chatbot).
+Deployed on **Vercel** with **Supabase PostgreSQL (+ `pgvector`)**, **Cloudflare R2** object storage, **Resend** email (SMTP fallback), **Gemini API** RAG chat, and **Sentry** monitoring.
 
-## Prerequisites
-- **Docker** & **Docker Compose** installed on the server.
-- **OpenSSL** installed (for generating secrets).
-- A domain name (recommended for HTTPS).
-
-## Quick Start (Docker Compose)
-
-1. **Clone the repository**:
+## 1. Supabase PostgreSQL Setup
+1. Create a Supabase project.
+2. In **Database → Extensions**, enable **`vector`** (`pgvector`).
+3. Copy both connection strings:
+   - **Transaction pooler** → `DATABASE_URL` (append `?pgbouncer=true`).
+   - **Direct connection** → `DIRECT_DATABASE_URL`.
+4. Run migrations and initialize the RAG table from your machine (or CI):
    ```bash
-   git clone <your-repo-url>
-   cd shackles-next
+   npx prisma migrate deploy
+   psql "$DIRECT_DATABASE_URL" -f prisma/sql/rag_init.sql
    ```
 
-2. **Configure environment variables**:
-   ```bash
-   cp .env.example .env
-   openssl rand -base64 32  # Use for SESSION_SECRET and AUTH_SECRET
-   ```
+## 2. Cloudflare R2 Setup
+1. Create an R2 bucket in Cloudflare Dashboard.
+2. Generate an R2 API token with **Object Read & Write** permissions for that bucket.
+3. Optional: enable a public `r2.dev` subdomain or custom domain for `R2_PUBLIC_BASE_URL` (used to embed QR images in payment-verification emails).
+4. Set in Vercel:
+   - `STORAGE_PROVIDER=r2`
+   - `R2_ACCOUNT_ID` (or `R2_ENDPOINT`)
+   - `R2_BUCKET`
+   - `R2_ACCESS_KEY_ID`
+   - `R2_SECRET_ACCESS_KEY`
+   - `R2_PUBLIC_BASE_URL` *(optional)*
 
-3. **Start PostgreSQL + App**:
-   ```bash
-   docker compose --profile production up --build -d
-   ```
-
-4. **Apply migrations & initialize RAG table**:
-   ```bash
-   docker exec -it shackles-app npx prisma migrate deploy
-   docker exec -i shackles-local-db psql -U postgres -d shackles_symposium < prisma/sql/rag_init.sql
-   ```
-
-## Architecture
-- **App (`shackles-app`)**: Next.js standalone server (handles web UI, API routes, inline QR generation, CSV exports, and RAG chat).
-- **Database (`shackles-local-db`)**: PostgreSQL 16 with `pgvector`.
-
-## Key Configuration
-| Variable | Description |
-| --- | --- |
-| `DATABASE_URL` | PostgreSQL connection string (`postgresql://postgres:password@db:5432/shackles_symposium`). |
-| `NEXTAUTH_URL` / `NEXT_PUBLIC_APP_URL` | Public URL of the app. |
-| `SESSION_SECRET` / `AUTH_SECRET` | Random secret (minimum 32 characters). |
-| `STORAGE_PROVIDER` | `digitalocean` (DO Spaces) or `local`. |
-| `RESEND_API_KEY` / `SMTP_*` | Resend is used in production; SMTP (Nodemailer) is used for testing and fallback. |
-| `GEMINI_API_KEY` | Google Gemini API key for the event RAG chatbot. |
-
-## Production Notes
-
-### SSL / HTTPS
-Put a reverse proxy (e.g., **Caddy** or **Nginx**) in front of port `3000`:
-```caddy
-shackles.yourdomain.com {
-    reverse_proxy localhost:3000
-}
-```
-
-### Backups
-```bash
-docker exec shackles-local-db pg_dumpall -U postgres > backup.sql
-```
-
-### Updates
-```bash
-git pull
-docker compose --profile production up --build -d
-docker exec -it shackles-app npx prisma migrate deploy
-```
+## 3. Vercel Deployment
+1. Import the GitHub repository in Vercel (framework auto-detected via [vercel.json](./vercel.json)).
+2. Configure environment variables:
+   - `NEXT_PUBLIC_APP_URL` & `ACTIVE_PUBLIC_DOMAIN`
+   - `ACTIVE_YEAR` (e.g. `2026`)
+   - `DATABASE_URL` & `DIRECT_DATABASE_URL`
+   - `SESSION_SECRET` & `AUTH_SECRET` (identical random 32+ char secret)
+   - `STORAGE_PROVIDER=r2` and `R2_*` keys above
+   - `RESEND_API_KEY` & `RESEND_FROM_EMAIL` (optional `SMTP_*` fallback)
+   - `GEMINI_API_KEY`
+   - `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_DSN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_AUTH_TOKEN` *(optional)*
+3. Deploy — `vercel.json` runs `npx prisma generate && next build`.

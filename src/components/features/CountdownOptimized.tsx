@@ -9,7 +9,7 @@ type CountdownValue = {
   seconds: string;
 };
 
-export const REGISTRATION_TARGET_TIME = new Date("2026-05-23T10:00:00+05:30").getTime();
+export const REGISTRATION_TARGET_TIME = new Date("2027-01-01T00:00:00+05:30").getTime();
 const INITIAL_COUNTDOWN: CountdownValue = {
   days: "0",
   hours: "00",
@@ -19,7 +19,7 @@ const INITIAL_COUNTDOWN: CountdownValue = {
 
 const CountdownDisplay = memo(({ countdown }: { countdown: CountdownValue }) => (
   <div className="flex flex-wrap items-center gap-4 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm font-medium text-gray-800">
-    <span className="text-xs uppercase tracking-[0.2em] text-gray-500">Countdown to April 6, 2026</span>
+    <span className="text-xs uppercase tracking-[0.2em] text-gray-500">Countdown to January 1, 2027</span>
     <div className="flex flex-wrap gap-2">
       {[
         { label: "Days", value: countdown.days },

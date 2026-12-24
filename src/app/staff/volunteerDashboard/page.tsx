@@ -52,7 +52,7 @@ export default async function VolunteerDashboard() {
   if (isKitDistributionVolunteer) {
     const kitRes = await getKitsIssuedCount()
     if (kitRes.success) {
-      kitsIssuedTotal = kitRes.count
+      kitsIssuedTotal = kitRes.data.count
     }
   }
 

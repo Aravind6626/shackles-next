@@ -1,8 +1,7 @@
 /**
  * /api/health
  *
- * Liveness + readiness probe for Docker, DigitalOcean App Platform,
- * and any load-balancer health-check that expects an HTTP 200.
+ * Liveness + readiness probe for Vercel, Docker, and load-balancer health checks.
  *
  * Returns 200 when PostgreSQL is reachable, 503 otherwise.
  */

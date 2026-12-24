@@ -2,7 +2,8 @@
 
 import { revalidatePath } from 'next/cache';
 import type { Prisma } from '@prisma/client';
-import { PaymentCaptureSource, PaymentChannel, PaymentStatus, Role, Permission } from '@prisma/client';
+import { PaymentCaptureSource, PaymentChannel, PaymentStatus, Role } from '@prisma/client';
+import { Permission } from '@/lib/permissions';
 import { prisma } from '@/lib/prisma';
 import { executeSafeAction } from '@/lib/safe-action';
 import { verifyUserPayment } from '@/server/actions/admin';

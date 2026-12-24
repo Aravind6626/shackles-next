@@ -59,7 +59,7 @@ All environment variables are validated at app startup using **Zod schemas** (`s
 **Validated Variables:**
 - **Core (Required):** DATABASE_URL, SESSION_SECRET, STORAGE_PROVIDER, NEXT_PUBLIC_APP_URL
 - **Production (Required in production):** ACTIVE_YEAR, ACTIVE_PUBLIC_DOMAIN
-- **Conditional (If enabled):** DigitalOcean Spaces credentials, SMTP settings
+- **Conditional (If enabled):** Cloudflare R2 credentials, Resend/SMTP settings
 - **Optional (AI/RAG):** GEMINI_API_KEY (and optional model overrides)
 
 ## Rate Limiting
@@ -149,12 +149,12 @@ DATABASE_URL=postgresql://user:pass@host/db?pgbouncer=true&connection_limit=10&p
 - Not required for core functionality
 - Events are embedded and uploaded on-demand
 
-### DigitalOcean Spaces (File Storage)
+### Cloudflare R2 (File Storage)
 
-- Optional: Set `STORAGE_PROVIDER=digitalocean`
-- Alternative: Local filesystem storage
-- Credentials required: `DO_SPACES_KEY`, `DO_SPACES_SECRET`
-- CDN URL optional but recommended: `DO_SPACES_CDN_BASE_URL`
+- Production: Set `STORAGE_PROVIDER=r2`
+- Alternative (local dev): `STORAGE_PROVIDER=local` (`storage/` directory)
+- Credentials required: `R2_ACCOUNT_ID` (or `R2_ENDPOINT`), `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
+- Public base URL optional (for QR images in emails): `R2_PUBLIC_BASE_URL`
 
 ### SMTP (Email Sending)
 

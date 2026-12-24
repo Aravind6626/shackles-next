@@ -97,6 +97,28 @@ function isTeamEvent(mode: string): boolean {
   return mode === 'TEAM';
 }
 
+function renderPhoneLinks(rawPhone: string) {
+  const phones = rawPhone
+    .split('|')
+    .map(p => p.trim())
+    .filter(Boolean);
+
+  return phones.map((phone, idx) => {
+    const dialable = phone.replace(/[^\d+]/g, '');
+    return (
+      <span key={`${dialable}-${idx}`}>
+        {idx > 0 && <span className="mx-1.5 text-gray-300">|</span>}
+        <a
+          href={`tel:${dialable}`}
+          className="text-gray-700 underline underline-offset-2 transition hover:text-gray-900"
+        >
+          {phone}
+        </a>
+      </span>
+    );
+  });
+}
+
 // ─── Accent color map ─────────────────────────────────────────────────────────
 
 const accentMap: Record<string, { border: string; bg: string; text: string; badge: string; hoverBorder: string; cardGlow: string }> = {
@@ -380,9 +402,10 @@ export default function EventCategoryPage({
 
             return (
               <button
+                type="button"
                 key={event.id}
                 onClick={() => handleOpenEvent(event)}
-                className={`group relative flex flex-col rounded-2xl border-2 bg-white p-5 text-left shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-lg ${accent.border} ${accent.hoverBorder} ${accent.cardGlow}`}
+                className={`group relative flex cursor-pointer flex-col rounded-2xl border-2 bg-white p-5 text-left shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-900/25 focus-visible:ring-offset-2 ${accent.border} ${accent.hoverBorder} ${accent.cardGlow}`}
               >
                 {/* Registered indicator */}
                 {registered && (
@@ -493,15 +516,20 @@ export default function EventCategoryPage({
 
               {/* Rules link */}
               {selectedEvent.rulesUrl && (
-                <a
-                  href={selectedEvent.rulesUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`inline-flex items-center gap-2 rounded-lg border-2 ${accent.border} ${accent.bg} px-4 py-2.5 text-sm font-semibold ${accent.text} transition hover:opacity-80`}
-                >
-                  <ExternalLink size={15} />
-                  Rules & Regulations
-                </a>
+                <div className="space-y-1.5">
+                  <a
+                    href={selectedEvent.rulesUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-2 rounded-lg border-2 ${accent.border} ${accent.bg} px-4 py-2.5 text-sm font-semibold ${accent.text} transition hover:opacity-80`}
+                  >
+                    <ExternalLink size={15} />
+                    Rules & Regulations
+                  </a>
+                  <p className="text-xs text-gray-500">
+                    Please refer to the Rules &amp; Regulations before registering for this event.
+                  </p>
+                </div>
               )}
 
               {/* Prize / Fee */}
@@ -582,20 +610,23 @@ export default function EventCategoryPage({
 
                         {/* Create team */}
                         <div>
-                          <label className="mb-1 block text-xs font-medium text-gray-600">Create a new team</label>
+                          <label htmlFor="create-team-name" className="mb-1 block text-xs font-medium text-gray-600">Create a new team</label>
                           <div className="flex gap-2">
                             <input
+                              id="create-team-name"
+                              name="teamName"
                               value={teamName}
                               onChange={e => setTeamName(e.target.value)}
                               onKeyDown={e => e.key === 'Enter' && handleCreateTeam()}
-                              placeholder="Team name (Technical or Legit ONLY, 3-40 chars)"
+                              placeholder="Enter team name (3–40 chars)"
                               disabled={registering}
                               className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 placeholder-gray-400 outline-none transition focus:border-gray-500 focus:ring-2 focus:ring-gray-200 disabled:opacity-50"
                             />
                             <button
+                              type="button"
                               onClick={handleCreateTeam}
                               disabled={registering || !teamName.trim()}
-                              className="shrink-0 rounded-lg border border-gray-300 px-5 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+                              className="shrink-0 cursor-pointer rounded-lg border border-gray-300 px-5 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               Create
                             </button>
@@ -610,9 +641,11 @@ export default function EventCategoryPage({
 
                         {/* Join team */}
                         <div>
-                          <label className="mb-1 block text-xs font-medium text-gray-600">Join with a code</label>
+                          <label htmlFor="join-team-code" className="mb-1 block text-xs font-medium text-gray-600">Join with a code</label>
                           <div className="flex gap-2">
                             <input
+                              id="join-team-code"
+                              name="joinCode"
                               value={joinCode}
                               onChange={e => setJoinCode(e.target.value)}
                               onKeyDown={e => e.key === 'Enter' && handleJoinTeam()}
@@ -621,9 +654,10 @@ export default function EventCategoryPage({
                               className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 placeholder-gray-400 outline-none transition focus:border-gray-500 focus:ring-2 focus:ring-gray-200 disabled:opacity-50"
                             />
                             <button
+                              type="button"
                               onClick={handleJoinTeam}
                               disabled={registering || !joinCode.trim()}
-                              className="shrink-0 rounded-lg border border-gray-300 px-5 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+                              className="shrink-0 cursor-pointer rounded-lg border border-gray-300 px-5 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               Join
                             </button>
@@ -681,9 +715,7 @@ export default function EventCategoryPage({
                       <p>
                         <span className="text-gray-400">Coordinator:</span> {selectedEvent.coordinatorName}
                         {selectedEvent.coordinatorPhone && (
-                          <a href={`tel:${selectedEvent.coordinatorPhone}`} className="ml-2 text-gray-700 underline underline-offset-2 transition hover:text-gray-900">
-                            {selectedEvent.coordinatorPhone}
-                          </a>
+                          <span className="ml-2">{renderPhoneLinks(selectedEvent.coordinatorPhone)}</span>
                         )}
                       </p>
                     )}
@@ -691,9 +723,7 @@ export default function EventCategoryPage({
                       <p>
                         <span className="text-gray-400">Contact:</span> {selectedEvent.contactName}
                         {selectedEvent.contactPhone && (
-                          <a href={`tel:${selectedEvent.contactPhone}`} className="ml-2 text-gray-700 underline underline-offset-2 transition hover:text-gray-900">
-                            {selectedEvent.contactPhone}
-                          </a>
+                          <span className="ml-2">{renderPhoneLinks(selectedEvent.contactPhone)}</span>
                         )}
                       </p>
                     )}

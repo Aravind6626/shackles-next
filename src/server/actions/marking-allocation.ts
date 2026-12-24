@@ -2,7 +2,8 @@
 
 import { prisma } from '@/lib/prisma'
 import { executeSafeAction } from '@/lib/safe-action'
-import { Permission, Role } from '@prisma/client'
+import { Permission } from '@/lib/permissions'
+import { Role } from '@prisma/client'
 import { z } from 'zod'
 
 const SaveMarksSchema = z.object({
