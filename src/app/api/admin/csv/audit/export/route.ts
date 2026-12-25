@@ -10,21 +10,13 @@ const adminAuditExportRateLimiter = createRateLimiter({
   keyPrefix: "api:admin:csv:audit:export",
 });
 
-async function assertAdmin() {
-  const session = await getSession();
-  if (!session?.userId) return false;
-  const user = await prisma.user.findUnique({ where: { id: String(session.userId) } });
-  return user?.role === "ADMIN";
-}
-
 export async function GET(request: Request) {
-  const isAdmin = await assertAdmin();
-  if (!isAdmin) {
+  const session = await getSession();
+  if (!session?.userId || session.role !== "ADMIN") {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  const session = await getSession();
-  const adminUserId = session?.userId ? String(session.userId) : "unknown";
+  const adminUserId = String(session.userId);
   const rateLimitResult = await adminAuditExportRateLimiter.limit(`admin:csv:audit:export:${adminUserId}`);
   if (!rateLimitResult.success) {
     const retryAfterSeconds = Math.max(1, Math.ceil((rateLimitResult.reset - Date.now()) / 1000));
@@ -71,6 +63,7 @@ export async function GET(request: Request) {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="audit-logs-${new Date().toISOString().slice(0, 10)}.csv"; filename*=UTF-8''${encodeURIComponent(`audit-logs-${new Date().toISOString().slice(0, 10)}.csv`)}`,
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

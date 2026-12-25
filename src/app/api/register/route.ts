@@ -180,6 +180,12 @@ export async function POST(request: Request) {
     }
 
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      const target = Array.isArray(error.meta?.target)
+        ? error.meta.target.join(",")
+        : String(error.meta?.target ?? "");
+      if (target.includes("phone")) {
+        return NextResponse.json({ error: "Phone number already registered." }, { status: 409 });
+      }
       return NextResponse.json({ error: "Email already registered." }, { status: 409 });
     }
 

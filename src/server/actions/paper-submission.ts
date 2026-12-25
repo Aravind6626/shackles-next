@@ -6,6 +6,7 @@ import { getSession } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
 import { PaperSelectionStatus } from '@prisma/client'
 import { createRateLimiter } from '@/lib/rate-limit'
+import { logAdminAudit } from '@/lib/admin-audit'
 import {
   sendPaperSelectionResultEmail,
 } from '@/server/services/email.service'
@@ -158,6 +159,15 @@ export async function updateSelectionStatus(input: unknown) {
     },
   })
 
+  await logAdminAudit({
+    action: 'PAPER_SELECTION_STATUS_UPDATED',
+    actorId: auth.session!.userId,
+    actorEmail: auth.session!.email || undefined,
+    target: submissionId,
+    status: 'SUCCESS',
+    details: { eventId, selectionStatus: status },
+  })
+
   revalidatePath(`/admin/paper-submissions/${eventId}`)
   return { success: true, message: `Team marked as ${status}` }
 }
@@ -244,19 +254,15 @@ export async function publishSelectionResults(input: unknown) {
     })
   }
 
-  // Mark notified timestamp before dispatching emails to guard against duplicate sends.
+  // Send emails per submission and only stamp resultNotifiedAt for submissions
+  // where at least one delivery succeeded (avoid permanently masking total SMTP outages).
   const notifiedAt = new Date()
-  await prisma.paperSubmission.updateMany({
-    where: { id: { in: submissions.map((s) => s.id) } },
-    data: { resultNotifiedAt: notifiedAt },
-  })
-
-  // Send emails to all team members
-  const emailPromises: Promise<any>[] = []
+  const succeededSubmissionIds: string[] = []
+  let failedEmailCount = 0
 
   for (const submission of submissions) {
-    for (const member of submission.team.members) {
-      emailPromises.push(
+    const memberResults = await Promise.allSettled(
+      submission.team.members.map((member) =>
         sendPaperSelectionResultEmail({
           memberEmail: member.user.email,
           memberName: member.user.firstName,
@@ -270,17 +276,58 @@ export async function publishSelectionResults(input: unknown) {
           isLeader: member.memberRole === 'LEADER',
         })
       )
+    )
+
+    let submissionDelivered = false
+    for (const res of memberResults) {
+      if (res.status === 'fulfilled' && res.value?.success !== false) {
+        submissionDelivered = true
+      } else {
+        failedEmailCount += 1
+      }
+    }
+    if (submissionDelivered) {
+      succeededSubmissionIds.push(submission.id)
     }
   }
 
-  await Promise.allSettled(emailPromises)
+  if (succeededSubmissionIds.length > 0) {
+    await prisma.paperSubmission.updateMany({
+      where: { id: { in: succeededSubmissionIds } },
+      data: { resultNotifiedAt: notifiedAt },
+    })
+  }
+
+  await logAdminAudit({
+    action: 'PAPER_SELECTION_RESULTS_PUBLISHED',
+    actorId: auth.session!.userId,
+    actorEmail: auth.session!.email || undefined,
+    target: eventId,
+    status: failedEmailCount > 0 && succeededSubmissionIds.length === 0 ? 'FAILED' : 'SUCCESS',
+    details: {
+      totalSubmissions: submissions.length,
+      notifiedSubmissions: succeededSubmissionIds.length,
+      failedEmails: failedEmailCount,
+      resend: Boolean(resend),
+    },
+  })
 
   revalidatePath(`/admin/paper-submissions/${eventId}`)
   revalidatePath('/userDashboard')
 
+  if (succeededSubmissionIds.length === 0) {
+    return {
+      success: false,
+      error: 'Failed to deliver result emails. No teams were marked as notified; please retry.',
+    }
+  }
+
   return {
     success: true,
-    message: `Selection results published. Emails sent to ${submissions.length} teams.`,
+    message:
+      failedEmailCount > 0
+        ? `Published to ${succeededSubmissionIds.length}/${submissions.length} teams (${failedEmailCount} email deliveries failed).`
+        : `Selection results published. Emails sent to ${succeededSubmissionIds.length} teams.`,
   }
 }
 

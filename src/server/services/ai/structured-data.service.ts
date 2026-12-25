@@ -100,10 +100,10 @@ function publicEventSource(
 function buildScheduleEvidence(event: PublicEventRecord): StructuredEvidence | null {
   const lines: string[] = [`Event: ${event.name} (${event.year})`];
   if (event.dayLabel) lines.push(`Day label: ${event.dayLabel}`);
-  const start = formatEventDate(event.date, event.allDay);
-  const end = formatEventDate(event.endDate, event.allDay);
-  if (start) lines.push(`Start: ${start}${event.allDay ? " (all day)" : ""}`);
-  if (end) lines.push(`End: ${end}${event.allDay ? " (all day)" : ""}`);
+  const start = formatEventDate(event.date, event.isAllDay);
+  const end = formatEventDate(event.endDate, event.isAllDay);
+  if (start) lines.push(`Start: ${start}${event.isAllDay ? " (all day)" : ""}`);
+  if (end) lines.push(`End: ${end}${event.isAllDay ? " (all day)" : ""}`);
   if (!start && !end && !event.dayLabel) return null;
   if (!event.isActive) {
     lines.push(`Status: marked inactive for ${event.year}`);
@@ -217,8 +217,8 @@ export async function getStructuredDataContext(
           const lines = activeWithDates.map((event) => {
             const parts: string[] = [];
             if (event.dayLabel) parts.push(event.dayLabel);
-            const start = formatEventDate(event.date, event.allDay);
-            const end = formatEventDate(event.endDate, event.allDay);
+            const start = formatEventDate(event.date, event.isAllDay);
+            const end = formatEventDate(event.endDate, event.isAllDay);
             if (start) parts.push(`starts ${start}`);
             if (end) parts.push(`ends ${end}`);
             return `- ${event.name}: ${parts.join(", ")}`;

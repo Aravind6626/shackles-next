@@ -11,7 +11,7 @@ export const publicEventSelect = {
   dayLabel: true,
   date: true,
   endDate: true,
-  allDay: true,
+  isAllDay: true,
   isActive: true,
   description: true,
   rulesUrl: true,

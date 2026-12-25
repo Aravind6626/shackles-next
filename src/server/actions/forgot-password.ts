@@ -37,7 +37,7 @@ export async function requestPasswordReset(prevState: unknown, formData: FormDat
   const email = formData.get("email") as string;
 
   // FIX 14: Proper email validation to prevent rate limit bypass via malformed variants
-  const emailSchema = z.string().email();
+  const emailSchema = z.string().trim().email().max(254);
   const emailResult = emailSchema.safeParse(email);
   if (!emailResult.success) {
     return { success: false, error: "Please enter a valid email.", message: "" };
@@ -80,14 +80,18 @@ export async function requestPasswordReset(prevState: unknown, formData: FormDat
       }
     });
 
-    // 4. Send the Email with the RAW token (not the hash)
+    // 4. Send the Email with the RAW token (not the hash).
+    // Always return the same generic response so SMTP failures cannot enumerate accounts.
     const sendResult = await sendResetEmail(normalizedEmail, rawToken);
-    
-    if (sendResult.success) {
-      return { success: true, message: "Check your email for the reset link!", error: "" };
-    } else {
-      return { success: false, error: "Failed to send email. Please try again later.", message: "" };
+    if (!sendResult.success) {
+      console.error("Forgot Password Email Dispatch Failed");
     }
+
+    return {
+      success: true,
+      message: "If an account exists, we sent a reset link to your email.",
+      error: "",
+    };
 
   } catch (error) {
     console.error("Forgot Password Error:", error);
@@ -100,9 +104,9 @@ export async function requestPasswordReset(prevState: unknown, formData: FormDat
 // ----------------------------------------------------
 
 const passwordResetSchema = z.object({
-  token: z.string().min(10),
-  newPassword: z.string().min(8, "Password must be at least 8 characters"),
-  confirmPassword: z.string().min(8, "Password must be at least 8 characters"),
+  token: z.string().min(10).max(256),
+  newPassword: z.string().min(8, "Password must be at least 8 characters").max(128, "Password must be at most 128 characters"),
+  confirmPassword: z.string().min(8, "Password must be at least 8 characters").max(128, "Password must be at most 128 characters"),
 }).refine((data) => data.newPassword === data.confirmPassword, {
   message: "Passwords do not match",
   path: ["confirmPassword"],
@@ -155,19 +159,30 @@ export async function resetPassword(prevState: unknown, formData: FormData) {
     // 3. Hash new password with centralized cost factor
     const hashedPassword = await hash(newPassword, BCRYPT_ROUNDS);
 
-    // 4. Update user password, invalidate existing sessions, and clear token
-    await prisma.$transaction([
-      prisma.user.update({
-        where: { id: user.id },
+    // 4. Atomically consume the token, update password, and invalidate existing sessions.
+    const now = new Date();
+    const updated = await prisma.$transaction(async (tx) => {
+      const res = await tx.user.updateMany({
+        where: {
+          id: user.id,
+          resetToken: hashedToken,
+          resetTokenExpiry: { gt: now },
+        },
         data: {
           password: hashedPassword,
           resetToken: null,
           resetTokenExpiry: null,
           sessionVersion: { increment: 1 },
         },
-      }),
-      prisma.session.deleteMany({ where: { userId: user.id } }),
-    ]);
+      });
+      if (res.count === 0) return false;
+      await tx.session.deleteMany({ where: { userId: user.id } });
+      return true;
+    });
+
+    if (!updated) {
+      return { success: false, error: "Invalid or expired reset token.", message: "" };
+    }
 
     // Success response should ideally redirect, but we'll return success: true
     // creating a success message for UI to handle redirect or show link

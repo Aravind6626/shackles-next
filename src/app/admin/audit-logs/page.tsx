@@ -1,7 +1,4 @@
-'use server'
-
 import { redirect } from "next/navigation";
-import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { readAdminAuditLogs } from "@/lib/admin-audit-read";
 import LiveSyncRefresher from "@/components/common/LiveSyncRefresher";
@@ -23,12 +20,9 @@ function getFailureReason(details: Record<string, unknown> | undefined) {
 
 export default async function AdminAuditLogsPage({ searchParams }: { searchParams?: Promise<Params> }) {
   const session = await getSession();
-  if (!session?.userId) redirect("/login");
+  if (!session?.userId || session.role !== "ADMIN") redirect("/login");
 
   const resolvedSearchParams = (await searchParams) ?? {};
-
-  const user = await prisma.user.findUnique({ where: { id: String(session.userId) } });
-  if (!user || user.role !== "ADMIN") redirect("/login");
 
   const action = typeof resolvedSearchParams.action === "string" ? resolvedSearchParams.action : "";
   const status = typeof resolvedSearchParams.status === "string" ? resolvedSearchParams.status : "";

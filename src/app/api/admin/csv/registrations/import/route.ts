@@ -23,10 +23,8 @@ const registrationsImportRateLimiter = createRateLimiter({
 
 async function getAdminContext() {
   const session = await getSession();
-  if (!session?.userId) return null;
-  const user = await prisma.user.findUnique({ where: { id: String(session.userId) } });
-  if (!user || user.role !== "ADMIN") return null;
-  return { id: user.id, email: user.email };
+  if (!session?.userId || session.role !== "ADMIN") return null;
+  return { id: session.userId, email: session.email };
 }
 
 function normalizeName(name: string) {
@@ -323,12 +321,26 @@ export async function POST(request: Request) {
     },
     select: { id: true, name: true, date: true, endDate: true, isAllDay: true, participationMode: true },
   });
-  const users = await prisma.user.findMany({ select: { id: true, email: true, phone: true } });
+  const headerMap = csvHeaderMap(rows[0]);
+  const referencedEmails = Array.from(
+    new Set(
+      rows
+        .slice(1)
+        .map((row) => readCsvField(row, headerMap, "userEmail").toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  const users = referencedEmails.length
+    ? await prisma.user.findMany({
+        where: { email: { in: referencedEmails } },
+        select: { id: true, email: true, phone: true },
+      })
+    : [];
 
   const eventByName = new Map(events.map((event) => [normalizeName(event.name), event.id]));
   const userByEmail = new Map(users.map((user) => [user.email.toLowerCase(), user.id]));
+  const touchedTeamIds = new Set<string>();
 
-  const headerMap = csvHeaderMap(rows[0]);
   let imported = 0;
   let skipped = 0;
   const updatedEventIds = new Set<string>();
@@ -355,6 +367,16 @@ export async function POST(request: Request) {
 
     const attended = toBool(readCsvField(row, headerMap, "attended"), false);
     const attendedAtRaw = readCsvField(row, headerMap, "attendedAt");
+    let attendedAt: Date | null = null;
+    if (attendedAtRaw) {
+      const parsedAttendedAt = new Date(attendedAtRaw);
+      if (Number.isNaN(parsedAttendedAt.getTime())) {
+        skipped += 1;
+        errors.push(`Row ${rowNumber}: attendedAt is not a valid date/time.`);
+        continue;
+      }
+      attendedAt = parsedAttendedAt;
+    }
     const rawTeamName = readCsvField(row, headerMap, "teamName").trim();
     const rawTeamStatus = parseTeamStatus(readCsvField(row, headerMap, "teamStatus"));
     const rawMemberRole = parseMemberRole(readCsvField(row, headerMap, "memberRole"));
@@ -373,7 +395,6 @@ export async function POST(request: Request) {
     }
 
     const hasEventDetails = Object.keys(eventUpdate.data).length > 0;
-    if (hasEventDetails) updatedEventIds.add(eventId);
 
     const effectiveDate = "date" in eventUpdate.data
       ? rawDateUpdate(eventUpdate.data.date)
@@ -384,15 +405,6 @@ export async function POST(request: Request) {
     const effectiveIsAllDay = "isAllDay" in eventUpdate.data
       ? rawBoolUpdate(eventUpdate.data.isAllDay) ?? event.isAllDay
       : event.isAllDay;
-
-    if (!dryRun) {
-      if (hasEventDetails) {
-        await prisma.event.update({
-          where: { id: eventId },
-          data: eventUpdate.data,
-        });
-      }
-    }
 
     let importedSlot: { start: Date; end: Date } | null = null;
     if (effectiveDate && !effectiveIsAllDay) {
@@ -444,40 +456,69 @@ export async function POST(request: Request) {
       }
     }
 
+    if (hasEventDetails) updatedEventIds.add(eventId);
+
     if (!dryRun) {
+      if (hasEventDetails) {
+        await prisma.event.update({
+          where: { id: eventId },
+          data: eventUpdate.data,
+        });
+      }
+
       let teamId: string | null = null;
       if (event && eventId && rawTeamName && eventByName.get(normalizeName(event.name)) === eventId) {
         const teamStatus = rawTeamStatus || "DRAFT";
         const normalizedTeam = normalizeTeamName(rawTeamName);
         const userRecord = users.find((u) => u.id === userId);
 
-        const team = await prisma.team.upsert({
+        const existingTeam = await prisma.team.findUnique({
           where: {
             eventId_nameNormalized: {
               eventId,
               nameNormalized: normalizedTeam,
             },
           },
-          create: {
-            eventId,
-            name: rawTeamName,
-            nameNormalized: normalizedTeam,
-            teamCode: crypto.randomBytes(4).toString("hex").toUpperCase(),
-            memberCount: 0,
-            status: teamStatus,
-            leaderUserId: rawMemberRole === "LEADER" ? userId : null,
-            leaderContactPhoneSnapshot: rawMemberRole === "LEADER" ? userRecord?.phone || null : null,
-            leaderContactEmailSnapshot: rawMemberRole === "LEADER" ? userRecord?.email || null : null,
-          },
-          update: {
-            status: teamStatus,
-            leaderUserId: rawMemberRole === "LEADER" ? userId : undefined,
-            leaderContactPhoneSnapshot: rawMemberRole === "LEADER" ? userRecord?.phone || null : undefined,
-            leaderContactEmailSnapshot: rawMemberRole === "LEADER" ? userRecord?.email || null : undefined,
-          },
+          select: { id: true, leaderUserId: true },
         });
 
-        teamId = team.id;
+        if (existingTeam) {
+          // Do not silently hijack leadership from an existing leader during CSV import.
+          const shouldAssignLeader = rawMemberRole === "LEADER" && !existingTeam.leaderUserId;
+          const updatedTeam = await prisma.team.update({
+            where: { id: existingTeam.id },
+            data: {
+              ...(rawTeamStatus ? { status: teamStatus } : {}),
+              ...(shouldAssignLeader
+                ? {
+                    leaderUserId: userId,
+                    leaderContactPhoneSnapshot: userRecord?.phone || null,
+                    leaderContactEmailSnapshot: userRecord?.email || null,
+                  }
+                : {}),
+            },
+            select: { id: true },
+          });
+          teamId = updatedTeam.id;
+        } else {
+          const createdTeam = await prisma.team.create({
+            data: {
+              eventId,
+              name: rawTeamName,
+              nameNormalized: normalizedTeam,
+              teamCode: crypto.randomBytes(4).toString("hex").toUpperCase(),
+              memberCount: 0,
+              status: teamStatus,
+              leaderUserId: rawMemberRole === "LEADER" ? userId : null,
+              leaderContactPhoneSnapshot: rawMemberRole === "LEADER" ? userRecord?.phone || null : null,
+              leaderContactEmailSnapshot: rawMemberRole === "LEADER" ? userRecord?.email || null : null,
+            },
+            select: { id: true },
+          });
+          teamId = createdTeam.id;
+        }
+
+        touchedTeamIds.add(teamId);
       }
 
       await prisma.eventRegistration.upsert({
@@ -490,12 +531,14 @@ export async function POST(request: Request) {
         create: {
           userId,
           eventId,
+          year: activeYear,
           teamId,
           memberRole: rawMemberRole,
           teamName: rawTeamName || null,
           teamSize: toTeamSize(readCsvField(row, headerMap, "teamSize")),
           attended,
-          attendedAt: attendedAtRaw ? new Date(attendedAtRaw) : null,
+          attendedAt,
+          source: "CSV_IMPORT",
         },
         update: {
           teamId,
@@ -503,7 +546,7 @@ export async function POST(request: Request) {
           teamName: rawTeamName || null,
           teamSize: toTeamSize(readCsvField(row, headerMap, "teamSize")),
           attended,
-          attendedAt: attendedAtRaw ? new Date(attendedAtRaw) : null,
+          attendedAt,
         },
       });
     }
@@ -517,18 +560,14 @@ export async function POST(request: Request) {
     imported += 1;
   }
 
-  if (!dryRun) {
-    const teams = await prisma.team.findMany({
-      select: { id: true },
-    });
-
-    for (const team of teams) {
+  if (!dryRun && touchedTeamIds.size > 0) {
+    for (const teamId of touchedTeamIds) {
       const count = await prisma.eventRegistration.count({
-        where: { teamId: team.id },
+        where: { teamId },
       });
 
       await prisma.team.update({
-        where: { id: team.id },
+        where: { id: teamId },
         data: { memberCount: count },
       });
     }

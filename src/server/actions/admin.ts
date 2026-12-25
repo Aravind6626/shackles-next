@@ -8,7 +8,8 @@ import { getActiveYear } from "@/lib/edition";
 import { resolvePassConfig } from "@/lib/pricing";
 import { allocateShacklesId } from "@/server/services/shackles-id.service";
 import { runSerializableTransaction } from "@/server/services/transaction.service";
-import { executeSafeAction } from "@/lib/safe-action";
+import { executeSafeAction, PublicActionError } from "@/lib/safe-action";
+import { logAdminAudit } from "@/lib/admin-audit";
 import { generateAndDeliverParticipantQr } from "@/server/services/qr-image.service";
 
 export type VerifyPaymentMetadata = {
@@ -33,16 +34,16 @@ export async function verifyUserPayment(
           select: { status: true, captureSource: true },
         });
         if (!payment) {
-          throw new Error("Payment record not found.");
+          throw new PublicActionError("Payment record not found.");
         }
         if (
           metadata?.expectedCaptureSource &&
           payment.captureSource !== metadata.expectedCaptureSource
         ) {
-          throw new Error("Payment record source mismatch.");
+          throw new PublicActionError("Payment record source mismatch.");
         }
         if (payment.status !== "PENDING") {
-          throw new Error(`Payment is already ${payment.status} and cannot be rejected.`);
+          throw new PublicActionError(`Payment is already ${payment.status} and cannot be rejected.`);
         }
 
         await tx.payment.update({
@@ -55,6 +56,19 @@ export async function verifyUserPayment(
             verificationNote: metadata?.note || null,
           },
         });
+      });
+
+      await logAdminAudit({
+        action: "PAYMENT_REJECTED",
+        actorId: session.userId,
+        actorEmail: session.email || undefined,
+        target: userId,
+        status: "SUCCESS",
+        details: {
+          year: activeYear,
+          captureSource: metadata?.expectedCaptureSource ?? null,
+          reason: metadata?.reason ?? null,
+        },
       });
     } else {
       const maxRetries = 5;
@@ -89,16 +103,16 @@ export async function verifyUserPayment(
             });
 
             if (!user || !user.payment) {
-              throw new Error("User or payment record not found.");
+              throw new PublicActionError("User or payment record not found.");
             }
             if (
               metadata?.expectedCaptureSource &&
               user.payment.captureSource !== metadata.expectedCaptureSource
             ) {
-              throw new Error("Payment record source mismatch.");
+              throw new PublicActionError("Payment record source mismatch.");
             }
             if (user.payment.status !== "PENDING") {
-              throw new Error(`Payment is already ${user.payment.status}.`);
+              throw new PublicActionError(`Payment is already ${user.payment.status}.`);
             }
 
             const isOnSpot =
@@ -158,8 +172,22 @@ export async function verifyUserPayment(
       }
 
       if (!qrUploadContext) {
-        throw new Error("Could not allocate a unique Shackles ID for this year.");
+        throw new PublicActionError("Could not allocate a unique Shackles ID for this year.");
       }
+
+      await logAdminAudit({
+        action: "PAYMENT_APPROVED",
+        actorId: session.userId,
+        actorEmail: session.email || undefined,
+        target: userId,
+        status: "SUCCESS",
+        details: {
+          year: activeYear,
+          shacklesId: qrUploadContext.shacklesId,
+          registrationType: qrUploadContext.registrationType,
+          captureSource: metadata?.expectedCaptureSource ?? null,
+        },
+      });
 
       try {
         await generateAndDeliverParticipantQr({

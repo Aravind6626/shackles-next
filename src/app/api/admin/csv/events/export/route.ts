@@ -13,10 +13,8 @@ const adminEventsExportRateLimiter = createRateLimiter({
 
 async function getAdminContext() {
   const session = await getSession();
-  if (!session?.userId) return null;
-  const user = await prisma.user.findUnique({ where: { id: String(session.userId) } });
-  if (!user || user.role !== "ADMIN") return null;
-  return { id: user.id, email: user.email };
+  if (!session?.userId || session.role !== "ADMIN") return null;
+  return { id: session.userId, email: session.email };
 }
 
 function pad(value: number) {
@@ -132,6 +130,7 @@ export async function GET() {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="events-export-${new Date().toISOString().slice(0, 10)}.csv"; filename*=UTF-8''${encodeURIComponent(`events-export-${new Date().toISOString().slice(0, 10)}.csv`)}`,
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

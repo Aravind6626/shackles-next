@@ -25,17 +25,18 @@ export class QrPayloadError extends Error {
   }
 }
 
-function getQrSigningSecret(): string {
+function getQrSigningKey(): Buffer {
   const secret = process.env.SESSION_SECRET || process.env.AUTH_SECRET;
   if (!secret || secret.length < 16) {
     throw new Error("SESSION_SECRET or AUTH_SECRET must be configured to sign/verify QR codes.");
   }
-  return secret;
+  // Domain-separated subkey so QR signatures do not reuse raw JWT signing key bytes.
+  return crypto.createHmac("sha256", secret).update("shackles:qr-payload:v1").digest();
 }
 
 function signBody(bodyB64: string): string {
   return crypto
-    .createHmac("sha256", getQrSigningSecret())
+    .createHmac("sha256", getQrSigningKey())
     .update(bodyB64)
     .digest("base64url");
 }

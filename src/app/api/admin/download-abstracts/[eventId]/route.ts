@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import { Readable } from "node:stream";
 import { ZipArchive } from "archiver";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
@@ -17,11 +20,12 @@ const downloadAbstractsRateLimiter = createRateLimiter({
 
 function getAllowedStorageHosts(): Set<string> {
   const hosts = new Set<string>();
-  const candidates = [
-    process.env.R2_ENDPOINT,
-    process.env.R2_PUBLIC_BASE_URL,
-    process.env.NEXT_PUBLIC_APP_URL,
-  ];
+  const r2Endpoint =
+    process.env.R2_ENDPOINT?.trim() ||
+    (process.env.R2_ACCOUNT_ID?.trim()
+      ? `https://${process.env.R2_ACCOUNT_ID.trim()}.r2.cloudflarestorage.com`
+      : "");
+  const candidates = [r2Endpoint, process.env.R2_PUBLIC_BASE_URL];
   for (const raw of candidates) {
     if (!raw) continue;
     try {
@@ -36,13 +40,35 @@ function getAllowedStorageHosts(): Set<string> {
 function isTrustedHttpUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-    const host = parsed.hostname.toLowerCase();
-    if (host.endsWith(".r2.cloudflarestorage.com") || host.endsWith(".r2.dev")) return true;
-    return getAllowedStorageHosts().has(host);
+    if (parsed.protocol !== "https:") return false;
+    return getAllowedStorageHosts().has(parsed.hostname.toLowerCase());
   } catch {
     return false;
   }
+}
+
+async function openLocalPaperStream(reference: string): Promise<{ stream: Readable; ext: string } | null> {
+  const prefix = "/api/files/paper-submission/";
+  if (!reference.startsWith(prefix)) return null;
+  const relative = reference.slice(prefix.length);
+  const rawSegments = relative.split("/");
+  const segments = rawSegments[0] === "paper-submissions" ? rawSegments.slice(1) : rawSegments;
+  if (segments.length !== 3) return null;
+  if (segments.some((seg) => !seg || seg === "." || seg === ".." || seg.includes("\\"))) {
+    return null;
+  }
+
+  const storageRoot = path.resolve(process.cwd(), "storage", "uploads", "paper-submissions");
+  const resolved = path.resolve(storageRoot, ...segments);
+  if (!resolved.startsWith(storageRoot + path.sep)) return null;
+
+  const info = await stat(resolved);
+  if (!info.isFile()) return null;
+
+  return {
+    stream: createReadStream(resolved),
+    ext: path.extname(resolved).replace(".", "").toLowerCase() || "pdf",
+  };
 }
 
 export async function GET(
@@ -135,25 +161,18 @@ export async function GET(
               console.warn(`[download-abstracts] Skipped untrusted URL for team ${sub.team.teamCode}`);
               continue;
             }
-            const response = await fetch(sub.abstractUrl);
+            const response = await fetch(sub.abstractUrl, { redirect: "manual" });
             if (!response.ok || !response.body) continue;
             const urlObj = new URL(sub.abstractUrl);
             ext = urlObj.pathname.split(".").pop() || "pdf";
             // @ts-expect-error - Readable.fromWeb type mismatch with fetch body
             nodeStream = Readable.fromWeb(response.body);
-          } else if (sub.abstractUrl.startsWith("/api/")) {
-            const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-            const fullUrl = new URL(sub.abstractUrl, appUrl).toString();
-            const response = await fetch(fullUrl, {
-              headers: {
-                cookie: req.headers.get("cookie") || "",
-              },
-            });
-            if (!response.ok || !response.body) continue;
-            ext = sub.abstractUrl.split(".").pop() || "pdf";
-            // @ts-expect-error - Readable.fromWeb type mismatch with fetch body
-            nodeStream = Readable.fromWeb(response.body);
-          } else {
+          } else if (sub.abstractUrl.startsWith("/api/files/paper-submission/")) {
+            const localFile = await openLocalPaperStream(sub.abstractUrl);
+            if (!localFile) continue;
+            nodeStream = localFile.stream;
+            ext = localFile.ext;
+          } else if (sub.abstractUrl.startsWith("paper-submissions/")) {
             const client = getR2Client();
             const config = getR2Config();
             const command = new GetObjectCommand({
@@ -164,6 +183,9 @@ export async function GET(
             if (!response.Body) continue;
             ext = sub.abstractUrl.split(".").pop() || "pdf";
             nodeStream = response.Body as Readable;
+          } else {
+            console.warn(`[download-abstracts] Skipped unrecognized path for team ${sub.team.teamCode}`);
+            continue;
           }
 
           if (!nodeStream) continue;
@@ -187,6 +209,7 @@ export async function GET(
         "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="Abstracts_${safeEventName}.zip"`,
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (error) {

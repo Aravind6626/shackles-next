@@ -1,5 +1,5 @@
-import { appendFile, mkdir } from "node:fs/promises";
-import path from "node:path";
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
 
 type AuditEntry = {
   action: string;
@@ -17,14 +17,21 @@ export async function logAdminAudit(entry: AuditEntry) {
     ...entry,
   };
 
-  // Emit structured JSON to stdout so containerized deployments retain audit logs.
+  // Emit structured JSON to stdout so platform log drains retain audit logs.
   console.info(JSON.stringify(payload));
 
   try {
-    const logsDir = path.join(process.cwd(), "logs");
-    await mkdir(logsDir, { recursive: true });
-    await appendFile(path.join(logsDir, "admin-audit.log"), `${JSON.stringify(payload)}\n`, "utf8");
+    await prisma.adminAuditLog.create({
+      data: {
+        action: entry.action,
+        actorId: entry.actorId,
+        actorEmail: entry.actorEmail ?? null,
+        target: entry.target ?? null,
+        status: entry.status ?? "SUCCESS",
+        details: (entry.details ?? undefined) as Prisma.InputJsonValue | undefined,
+      },
+    });
   } catch (error) {
-    console.error("[admin-audit] file write failed", error);
+    console.error("[admin-audit] database write failed", error);
   }
 }

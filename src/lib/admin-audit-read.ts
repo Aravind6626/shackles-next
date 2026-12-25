@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
 
 export type AdminAuditRecord = {
   timestamp: string;
@@ -20,64 +20,69 @@ type FilterOptions = {
   limit?: number;
 };
 
-function parseLine(line: string): AdminAuditRecord | null {
-  try {
-    const parsed = JSON.parse(line) as AdminAuditRecord;
-    if (!parsed.timestamp || !parsed.action || !parsed.actorId) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseDayStart(isoDate: string): Date | null {
+  if (!ISO_DATE_RE.test(isoDate)) return null;
+  const parsed = new Date(`${isoDate}T00:00:00.000Z`);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-function startOfDay(isoDate: string) {
-  return new Date(`${isoDate}T00:00:00.000Z`);
-}
-
-function endOfDay(isoDate: string) {
-  return new Date(`${isoDate}T23:59:59.999Z`);
+function parseDayEnd(isoDate: string): Date | null {
+  if (!ISO_DATE_RE.test(isoDate)) return null;
+  const parsed = new Date(`${isoDate}T23:59:59.999Z`);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 export async function readAdminAuditLogs(options: FilterOptions = {}) {
-  const filePath = path.join(process.cwd(), "logs", "admin-audit.log");
-  let raw = "";
-
-  try {
-    raw = await readFile(filePath, "utf8");
-  } catch {
-    return [] as AdminAuditRecord[];
-  }
-
-  const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
-  const records = lines
-    .map(parseLine)
-    .filter((record): record is AdminAuditRecord => Boolean(record))
-    .sort((left, right) => new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime());
-
   const actionFilter = options.action?.trim().toUpperCase();
   const statusFilter = options.status?.trim().toUpperCase();
-  const dateFrom = options.dateFrom?.trim() ? startOfDay(options.dateFrom.trim()) : null;
-  const dateTo = options.dateTo?.trim() ? endOfDay(options.dateTo.trim()) : null;
+  const dateFrom = options.dateFrom?.trim() ? parseDayStart(options.dateFrom.trim()) : null;
+  const dateTo = options.dateTo?.trim() ? parseDayEnd(options.dateTo.trim()) : null;
   const query = options.q?.trim().toLowerCase();
+  const limit = Math.min(options.limit && options.limit > 0 ? options.limit : 500, 2000);
 
-  const filtered = records.filter((record) => {
-    if (actionFilter && record.action.toUpperCase() !== actionFilter) return false;
-    if (statusFilter && (record.status || "").toUpperCase() !== statusFilter) return false;
+  const where: Prisma.AdminAuditLogWhereInput = {};
+  if (actionFilter) where.action = { equals: actionFilter, mode: "insensitive" };
+  if (statusFilter) where.status = { equals: statusFilter, mode: "insensitive" };
+  if (dateFrom || dateTo) {
+    where.createdAt = {
+      ...(dateFrom ? { gte: dateFrom } : {}),
+      ...(dateTo ? { lte: dateTo } : {}),
+    };
+  }
 
-    const timestamp = new Date(record.timestamp);
-    if (dateFrom && timestamp < dateFrom) return false;
-    if (dateTo && timestamp > dateTo) return false;
+  try {
+    const rows = await prisma.adminAuditLog.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: query ? Math.min(limit * 4, 2000) : limit,
+    });
 
-    if (query) {
-      const haystack = `${record.action} ${record.status || ""} ${record.actorEmail || ""} ${record.actorId} ${record.target || ""} ${JSON.stringify(record.details || {})}`.toLowerCase();
-      if (!haystack.includes(query)) return false;
-    }
+    const records: AdminAuditRecord[] = rows.map((row) => ({
+      timestamp: row.createdAt.toISOString(),
+      action: row.action,
+      actorId: row.actorId,
+      actorEmail: row.actorEmail,
+      target: row.target ?? undefined,
+      status: row.status === "FAILED" ? "FAILED" : row.status === "SUCCESS" ? "SUCCESS" : undefined,
+      details:
+        row.details && typeof row.details === "object" && !Array.isArray(row.details)
+          ? (row.details as Record<string, unknown>)
+          : undefined,
+    }));
 
-    return true;
-  });
+    if (!query) return records;
 
-  const limit = options.limit && options.limit > 0 ? options.limit : 500;
-  return filtered.slice(0, limit);
+    return records
+      .filter((record) => {
+        const haystack =
+          `${record.action} ${record.status || ""} ${record.actorEmail || ""} ${record.actorId} ${record.target || ""} ${JSON.stringify(record.details || {})}`.toLowerCase();
+        return haystack.includes(query);
+      })
+      .slice(0, limit);
+  } catch (error) {
+    console.error("[admin-audit] database read failed", error);
+    return [] as AdminAuditRecord[];
+  }
 }

@@ -1,7 +1,8 @@
 'use server'
 
-import { revalidatePath } from 'next/cache'
+import { revalidatePath, unstable_cache } from 'next/cache'
 import crypto from 'node:crypto'
+import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { getSession } from '@/lib/session'
 import { createRateLimiter, rateLimitPresets } from '@/lib/rate-limit'
@@ -50,6 +51,15 @@ const inviteRateLimiter = createRateLimiter({
   ...rateLimitPresets.registration,
   keyPrefix: 'api:team:invite',
 })
+
+class TeamLockRollbackError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'TeamLockRollbackError'
+  }
+}
+
+const InviteEmailSchema = z.string().trim().email().max(254)
 
 async function generateUniqueTeamCode(tx: Prisma.TransactionClient, eventId: string) {
   for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -154,7 +164,7 @@ export async function registerForIndividualEvent(input: { eventName: string }) {
       }
 
       await tx.eventRegistration.create({
-        data: { userId: user.id, eventId: event.id, teamName: null, teamSize: 1, attended: false },
+        data: { userId: user.id, eventId: event.id, year: getActiveYear(), teamName: null, teamSize: 1, attended: false },
       })
 
       return { message: 'Registered successfully.' }
@@ -208,6 +218,11 @@ export async function createTeamViaForm(input: { eventName: string; teamName: st
       const currentTeamCount = await tx.team.count({ where: { eventId: event.id } })
       if (event.maxTeams != null && currentTeamCount >= event.maxTeams) return { error: 'Team slots full.' }
 
+      const currentParticipants = await tx.eventRegistration.count({ where: { eventId: event.id } })
+      if (event.maxParticipants != null && currentParticipants + 1 > event.maxParticipants) {
+        return { error: 'This event is full.' }
+      }
+
       const teamCode = await generateUniqueTeamCode(tx, event.id)
       const joinCode = await generateUniqueJoinCode(tx)
 
@@ -230,6 +245,7 @@ export async function createTeamViaForm(input: { eventName: string; teamName: st
         data: {
           userId: user.id,
           eventId: event.id,
+          year: getActiveYear(),
           teamId: team.id,
           memberRole: TeamMemberRole.LEADER,
           teamName: team.name,
@@ -325,10 +341,16 @@ export async function joinTeamViaCode(input: { eventName: string; teamCode?: str
 
       if (team.memberCount + 1 > (event.teamMaxSize ?? 4)) return { error: 'Team full.' }
 
+      const currentParticipants = await tx.eventRegistration.count({ where: { eventId: event.id } })
+      if (event.maxParticipants != null && currentParticipants + 1 > event.maxParticipants) {
+        return { error: 'This event is full.' }
+      }
+
       await tx.eventRegistration.create({
         data: {
           userId: user.id,
           eventId: event.id,
+          year: getActiveYear(),
           teamId: team.id,
           memberRole: TeamMemberRole.MEMBER,
           teamName: team.name,
@@ -354,7 +376,7 @@ export async function joinTeamViaCode(input: { eventName: string; teamCode?: str
           db: tx,
         })
         if (!lockResult.success) {
-          return { error: lockResult.error || "Failed to auto-lock team." }
+          throw new TeamLockRollbackError(lockResult.error || "Failed to auto-lock team.")
         }
         return { message: 'Team reached capacity and has been locked.', teamCode: team.teamCode }
       } else {
@@ -372,6 +394,9 @@ export async function joinTeamViaCode(input: { eventName: string; teamCode?: str
     revalidatePath('/admin/event-registrations', 'layout')
     return { success: true, message: result.message, teamCode: result.teamCode }
   } catch (error) {
+    if (error instanceof TeamLockRollbackError) {
+      return { success: false, error: error.message }
+    }
     return { success: false, error: 'Registration failed.' }
   }
 }
@@ -434,7 +459,22 @@ export async function sendTeamInvite(input: { eventId: string; teamCode: string;
 
   try {
     const { eventId, teamCode, emails } = input
-    const uniqueEmails = Array.from(new Set(emails.map(e => e.trim().toLowerCase())))
+    if (!eventId?.trim() || !teamCode?.trim() || !Array.isArray(emails)) {
+      return { success: false, error: 'Invalid invite request.' }
+    }
+    if (emails.length === 0 || emails.length > 10) {
+      return { success: false, error: 'You can invite between 1 and 10 email addresses at a time.' }
+    }
+
+    const validatedEmails: string[] = []
+    for (const raw of emails) {
+      const parsed = InviteEmailSchema.safeParse(raw)
+      if (!parsed.success) {
+        return { success: false, error: 'Please provide valid email addresses.' }
+      }
+      validatedEmails.push(parsed.data.toLowerCase())
+    }
+    const uniqueEmails = Array.from(new Set(validatedEmails))
 
     const team = await prisma.team.findUnique({
       where: { eventId_teamCode: { eventId, teamCode: teamCode.toUpperCase() } },
@@ -480,7 +520,10 @@ export async function sendTeamInvite(input: { eventId: string; teamCode: string;
     const toInvite = uniqueEmails.filter(e => !registeredEmails.has(e))
     if (toInvite.length === 0) return { success: false, error: 'All emails already registered.' }
 
-    const requestor = await prisma.user.findUnique({ where: { id: session.userId } })
+    const requestor = await prisma.user.findUnique({
+      where: { id: session.userId },
+      select: { firstName: true, lastName: true, email: true },
+    })
     const leaderName = deriveLeaderName(requestor?.firstName ?? null, requestor?.lastName ?? null, requestor?.email ?? 'Leader')
 
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
@@ -527,17 +570,18 @@ export async function getMyRegistrations() {
       .filter(reg => reg.event.participationMode === 'TEAM' && reg.team !== null)
       .map(reg => {
         const team = reg.team!
+        const isLeader = team.leaderUserId === session.userId
         return {
           eventId: reg.eventId,
           teamId: reg.teamId,
           teamName: team.name,
           teamCode: team.teamCode ?? null,
-          joinCode: team.joinCode ?? null,
-          isLeader: team.leaderUserId === session.userId,
+          joinCode: isLeader ? (team.joinCode ?? null) : null,
+          isLeader,
           memberCount: team.memberCount,
           teamMaxSize: reg.event.teamMaxSize ?? 4,
           teamStatus: team.status,
-          canInvite: team.leaderUserId === session.userId && (team.status === 'OPEN' || team.status === 'DRAFT') && team.memberCount < (reg.event.teamMaxSize ?? 4),
+          canInvite: isLeader && (team.status === 'OPEN' || team.status === 'DRAFT') && team.memberCount < (reg.event.teamMaxSize ?? 4),
         }
       })
 
@@ -549,11 +593,10 @@ export async function getMyRegistrations() {
   }
 }
 
-export async function getPublicEventStats(category?: string) {
-  try {
-    const activeYear = getActiveYear()
+const loadCachedPublicEventStats = unstable_cache(
+  async (category: string | null, activeYear: number) => {
     const events = await prisma.event.findMany({
-      where: category ? { year: activeYear, isActive: true, type: { equals: category, mode: 'insensitive' } } 
+      where: category ? { year: activeYear, isActive: true, type: { equals: category, mode: 'insensitive' } }
                       : { year: activeYear, isActive: true },
       select: {
         id: true, name: true, year: true, type: true, dayLabel: true, date: true, endDate: true, description: true, rulesUrl: true,
@@ -577,11 +620,11 @@ export async function getPublicEventStats(category?: string) {
     const memC = mapCount(teamMemberCounts)
     const sumC = new Map(indSums.map((e: { eventId: string, _sum: { teamSize: number | null } }) => [e.eventId, e._sum.teamSize ?? 0]))
 
-    const payload = events.map(event => {
+    return events.map(event => {
       const isTeam = event.participationMode === 'TEAM'
       const teamsReg = isTeam ? teamC.get(event.id) ?? 0 : regC.get(event.id) ?? 0
       const totalReg = (memC.get(event.id) ?? 0) + (sumC.get(event.id) ?? 0)
-      
+
       return {
         ...event,
         registeredCount: totalReg,
@@ -590,7 +633,16 @@ export async function getPublicEventStats(category?: string) {
         spotsLeft: event.maxParticipants == null ? null : Math.max(event.maxParticipants - totalReg, 0),
       }
     })
+  },
+  ['public-event-stats'],
+  { revalidate: 30, tags: ['public-events'] }
+)
 
+export async function getPublicEventStats(category?: string) {
+  try {
+    const activeYear = getActiveYear()
+    const normalizedCategory = category?.trim() || null
+    const payload = await loadCachedPublicEventStats(normalizedCategory, activeYear)
     return { success: true, events: payload }
   } catch (error) {
     return { success: false, error: 'Failed to load stats.' }

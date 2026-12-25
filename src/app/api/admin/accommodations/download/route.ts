@@ -4,6 +4,7 @@ import { getSession } from "@/lib/session";
 import type { Prisma } from "@prisma/client";
 import { createRateLimiter } from "@/lib/rate-limit";
 import { stringifyCsvRow } from "@/lib/csv";
+import { getActiveYear } from "@/lib/edition";
 import { logAdminAudit } from "@/lib/admin-audit";
 
 export const dynamic = "force-dynamic";
@@ -22,17 +23,12 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const currentUser = await prisma.user.findUnique({
-      where: { id: session.userId as string },
-      select: { id: true, email: true, role: true },
-    });
-
-    if (!currentUser || currentUser.role !== "ADMIN") {
+    if (session.role !== "ADMIN") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const rateLimitResult = await adminAccommodationDownloadRateLimiter.limit(
-      `admin:accommodations:download:${currentUser.id}`
+      `admin:accommodations:download:${session.userId}`
     );
     if (!rateLimitResult.success) {
       const retryAfterSeconds = Math.max(1, Math.ceil((rateLimitResult.reset - Date.now()) / 1000));
@@ -55,7 +51,13 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Invalid gender parameter" }, { status: 400 });
     }
 
-    const where: Prisma.AccommodationWhereInput = { user: { gender } };
+    const activeYear = getActiveYear();
+    const where: Prisma.AccommodationWhereInput = {
+      user: {
+        gender,
+        payment: { status: "VERIFIED", year: activeYear },
+      },
+    };
 
     const accommodations = await prisma.accommodation.findMany({
       where,
@@ -94,11 +96,11 @@ export async function GET(request: NextRequest) {
 
     await logAdminAudit({
       action: "ACCOMMODATIONS_EXPORT",
-      actorId: currentUser.id,
-      actorEmail: currentUser.email,
+      actorId: session.userId,
+      actorEmail: session.email,
       target: gender,
       status: "SUCCESS",
-      details: { rows: accommodations.length, filename },
+      details: { year: activeYear, rows: accommodations.length, filename },
     });
 
     return new NextResponse(csvContent, {
@@ -107,6 +109,7 @@ export async function GET(request: NextRequest) {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (error) {

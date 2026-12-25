@@ -110,7 +110,7 @@ export async function ensureNoTimeClash(
       name: true,
       date: true,
       endDate: true,
-      allDay: true,
+      isAllDay: true,
     },
   });
 
@@ -119,7 +119,7 @@ export async function ensureNoTimeClash(
   }
 
   // If new event is all-day, no clash
-  if (newEvent.allDay) {
+  if (newEvent.isAllDay) {
     return;
   }
 
@@ -144,7 +144,7 @@ export async function ensureNoTimeClash(
           name: true,
           date: true,
           endDate: true,
-          allDay: true,
+          isAllDay: true,
         },
       },
     },
@@ -155,7 +155,7 @@ export async function ensureNoTimeClash(
     const existingEvent = registration.event;
 
     // Skip if existing event is all-day
-    if (existingEvent.allDay) {
+    if (existingEvent.isAllDay) {
       continue;
     }
 

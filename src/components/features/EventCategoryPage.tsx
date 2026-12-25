@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { Calendar, Users, User, X, ExternalLink, ChevronRight, ChevronLeft } from 'lucide-react';
 import Link from 'next/link';
 import { InviteModal } from '@/components/features/InviteModal';
+import { normalizeSafeHref } from '@/lib/validation/safe-url';
 import {
   registerForIndividualEvent,
   createTeamViaForm,
@@ -555,22 +556,26 @@ export default function EventCategoryPage({
               </div>
 
               {/* Rules link */}
-              {selectedEvent.rulesUrl && (
-                <div className="space-y-1.5">
-                  <a
-                    href={selectedEvent.rulesUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`inline-flex items-center gap-2 rounded-lg border-2 ${accent.border} ${accent.bg} px-4 py-2.5 text-sm font-semibold ${accent.text} transition hover:opacity-80`}
-                  >
-                    <ExternalLink size={15} />
-                    Rules & Regulations
-                  </a>
-                  <p className="text-xs text-gray-500">
-                    Please refer to the Rules &amp; Regulations before registering for this event.
-                  </p>
-                </div>
-              )}
+              {(() => {
+                const safeRulesHref = normalizeSafeHref(selectedEvent.rulesUrl);
+                if (!safeRulesHref) return null;
+                return (
+                  <div className="space-y-1.5">
+                    <a
+                      href={safeRulesHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex items-center gap-2 rounded-lg border-2 ${accent.border} ${accent.bg} px-4 py-2.5 text-sm font-semibold ${accent.text} transition hover:opacity-80`}
+                    >
+                      <ExternalLink size={15} />
+                      Rules & Regulations
+                    </a>
+                    <p className="text-xs text-gray-500">
+                      Please refer to the Rules &amp; Regulations before registering for this event.
+                    </p>
+                  </div>
+                );
+              })()}
 
               {/* Prize / Fee */}
               {(selectedEvent.prizePool || selectedEvent.entryFee != null) && (

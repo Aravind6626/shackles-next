@@ -5,6 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { ALLOWED_ACCOMMODATION_DAYS } from "@/lib/pricing";
+import { getActiveYear } from "@/lib/edition";
 
 const AccommodationSchema = z.object({
   days: z
@@ -29,16 +30,17 @@ export async function registerAccommodation(data: unknown) {
     const userId = String(session.userId);
 
     const outcome = await prisma.$transaction(async (tx) => {
+      const activeYear = getActiveYear();
       const user = await tx.user.findUnique({
         where: { id: userId },
         select: {
-          payment: { select: { status: true } },
+          payment: { select: { status: true, year: true } },
           accommodation: { select: { id: true } },
         },
       });
 
-      if (!user || user.payment?.status !== "VERIFIED") {
-        return { success: false as const, error: "Verified payment is required for accommodation." };
+      if (!user || user.payment?.status !== "VERIFIED" || user.payment?.year !== activeYear) {
+        return { success: false as const, error: "Verified payment for the current year is required for accommodation." };
       }
 
       if (user.accommodation) {

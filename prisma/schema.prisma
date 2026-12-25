@@ -14,7 +14,7 @@ model User {
   firstName             String
   lastName              String
   email                 String                 @unique
-  phone                 String
+  phone                 String                 @unique
   password              String
   collegeName           String
   collegeLoc            String
@@ -141,7 +141,6 @@ model Event {
   contactName                String?
   contactPhone               String?
   participationMode          EventParticipationMode @default(INDIVIDUAL)
-  allDay                     Boolean                @default(false)
   isAllDay                   Boolean                @default(false)
   teamMinSize                Int?
   teamMaxSize                Int?
@@ -168,7 +167,7 @@ model EventStaffAssignment {
   userId    String
   staffRole StaffRole
   event     Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  user      User      @relation(fields: [userId], references: [id])
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([eventId, userId, staffRole])
   @@index([eventId, userId])
@@ -216,7 +215,7 @@ model TeamInvite {
   usedAt          DateTime?
   createdAt       DateTime  @default(now())
   invitedByUser   User      @relation("TeamInviteSender", fields: [invitedByUserId], references: [id])
-  team            Team      @relation(fields: [teamId], references: [id])
+  team            Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
   usedByUser      User?     @relation("TeamInviteConsumer", fields: [usedByUserId], references: [id])
 
   @@index([teamId])
@@ -490,6 +489,21 @@ model RateLimitBucket {
 
   @@index([resetAt])
   @@map("RateLimitBucket")
+}
+
+model AdminAuditLog {
+  id         String   @id @default(cuid())
+  action     String
+  actorId    String
+  actorEmail String?
+  target     String?
+  status     String   @default("SUCCESS")
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
 }
 
 /// Verbatim JSONB archive of the legacy marking tables removed by the

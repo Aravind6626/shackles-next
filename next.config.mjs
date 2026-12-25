@@ -125,15 +125,21 @@ const nextConfig = {
       );
     const shouldUpgradeInsecure = !isDev && !isLocalHttpApp;
 
+    // Only trust wildcard R2 domains when explicit R2 hosts aren't configured.
+    const r2CspHosts =
+      r2EndpointHost || r2PublicHost
+        ? ""
+        : " https://*.r2.cloudflarestorage.com https://*.r2.dev";
+
     const csp = [
       "default-src 'self'",
       `script-src ${scriptSrc}`,
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      // Allow images from self, data, blob, remoteHosts, and Cloudflare R2
-      `img-src 'self' data: blob: ${imgSrcHosts} https://*.r2.cloudflarestorage.com https://*.r2.dev`,
+      // Allow images from self, data, blob, remoteHosts, and configured R2 hosts
+      `img-src 'self' data: blob: ${imgSrcHosts}${r2CspHosts}`,
       "font-src 'self' https://fonts.gstatic.com",
       // Allow XHR/WebSocket/fetch to these origins (R2 + Gemini + Sentry)
-      "connect-src 'self' blob: https://*.googleapis.com https://*.r2.cloudflarestorage.com https://*.r2.dev https://fastly.jsdelivr.net https://*.sentry.io",
+      `connect-src 'self' blob:${r2EndpointHost ? ` https://${r2EndpointHost}` : ""}${r2PublicHost ? ` https://${r2PublicHost}` : ""}${r2CspHosts} https://*.googleapis.com https://fastly.jsdelivr.net https://*.sentry.io`,
       "media-src 'self' data:",
       "frame-src 'self' https://www.google.com",
       "worker-src 'self'",
@@ -158,6 +164,9 @@ const nextConfig = {
             key: "Permissions-Policy",
             value: "camera=(self), microphone=(), geolocation=()",
           },
+          ...(shouldUpgradeInsecure
+            ? [{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" }]
+            : []),
           {
             key: "Content-Security-Policy",
             value: csp,

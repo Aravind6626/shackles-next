@@ -3,6 +3,8 @@ import { stringifyCsvRow } from "@/lib/csv";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { createRateLimiter } from "@/lib/rate-limit";
+import { getActiveYear } from "@/lib/edition";
+import { logAdminAudit } from "@/lib/admin-audit";
 
 const adminPaymentsExportRateLimiter = createRateLimiter({
   windowMs: 60 * 60 * 1000,
@@ -12,13 +14,6 @@ const adminPaymentsExportRateLimiter = createRateLimiter({
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-
-async function assertAdmin() {
-  const session = await getSession();
-  if (!session?.userId) return false;
-  const user = await prisma.user.findUnique({ where: { id: String(session.userId) } });
-  return user?.role === "ADMIN";
-}
 
 function parseStatus(raw: string | null): PaymentStatus | null {
   const value = (raw || "VERIFIED").toUpperCase();
@@ -30,13 +25,12 @@ function parseStatus(raw: string | null): PaymentStatus | null {
 }
 
 export async function GET(request: Request) {
-  const isAdmin = await assertAdmin();
-  if (!isAdmin) {
+  const session = await getSession();
+  if (!session?.userId || session.role !== "ADMIN") {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  const session = await getSession();
-  const adminUserId = session?.userId ? String(session.userId) : "unknown";
+  const adminUserId = String(session.userId);
   const rateLimitResult = await adminPaymentsExportRateLimiter.limit(`admin:payments:export:${adminUserId}`);
   if (!rateLimitResult.success) {
     const retryAfterSeconds = Math.max(1, Math.ceil((rateLimitResult.reset - Date.now()) / 1000));
@@ -56,9 +50,13 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const status = parseStatus(searchParams.get("status"));
+  const activeYear = getActiveYear();
 
   const payments = await prisma.payment.findMany({
-    where: status ? { status } : undefined,
+    where: {
+      ...(status ? { status } : {}),
+      year: activeYear,
+    },
     include: { user: true },
     orderBy: { createdAt: "desc" },
   });
@@ -103,11 +101,21 @@ export async function GET(request: Request) {
   const statusSegment = status || "ALL";
   const fileName = `payment-verifications-${String(statusSegment).toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`;
 
+  await logAdminAudit({
+    action: "PAYMENTS_EXPORT",
+    actorId: adminUserId,
+    actorEmail: session.email || undefined,
+    target: String(statusSegment),
+    status: "SUCCESS",
+    details: { year: activeYear, rows: payments.length, fileName },
+  });
+
   return new Response(lines.join("\n"), {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(`${fileName}`)}`,
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

@@ -148,8 +148,9 @@ async function consumeSharedStore(
     throw new Error("Rate limit store returned an invalid row");
   }
 
-  // Opportunistic cleanup of long-expired buckets; never block the request.
-  if (Math.random() < 0.01) {
+  // Opportunistic cleanup of long-expired buckets (skip fire-and-forget on
+  // serverless Vercel where unawaited promises may be cut off after response).
+  if (process.env.VERCEL !== "1" && Math.random() < 0.01) {
     const cutoff = new Date(now.getTime() - Math.max(windowMs, 60 * 60 * 1000));
     void prisma.rateLimitBucket
       .deleteMany({ where: { resetAt: { lt: cutoff } } })
@@ -165,6 +166,8 @@ async function consumeSharedStore(
 
 type TrustedProxyMode = "vercel" | "cloudflare" | "xff" | "none";
 
+let warnedMissingTrustProxy = false;
+
 function resolveTrustedProxyMode(): TrustedProxyMode {
   const configured = process.env.RATE_LIMIT_TRUST_PROXY?.trim().toLowerCase();
   if (configured) {
@@ -178,6 +181,15 @@ function resolveTrustedProxyMode(): TrustedProxyMode {
   if (process.env.VERCEL === "1") return "vercel";
   // Local development convenience only; production must configure explicitly.
   if (process.env.NODE_ENV !== "production") return "xff";
+
+  if (!warnedMissingTrustProxy) {
+    warnedMissingTrustProxy = true;
+    console.warn(
+      "[rate-limit] RATE_LIMIT_TRUST_PROXY is unset in a non-Vercel production environment; " +
+        "all anonymous callers will share the 'ip_unknown' bucket until it is configured " +
+        "(set to 'cloudflare', 'vercel', or 'xff' behind a trusted proxy)."
+    );
+  }
   return "none";
 }
 

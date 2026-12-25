@@ -8,7 +8,7 @@ import { prisma } from '@/lib/prisma'
 import { Role, StaffRole } from '@prisma/client'
 import { getActiveYear } from '@/lib/edition'
 import { logAdminAudit } from '@/lib/admin-audit'
-import { executeSafeAction } from '@/lib/safe-action'
+import { executeSafeAction, PublicActionError } from '@/lib/safe-action'
 
 import { indianPhoneSchema } from '@/lib/validation/phone'
 
@@ -16,7 +16,7 @@ import { indianPhoneSchema } from '@/lib/validation/phone'
 
 const CreateStaffUserSchema = z.object({
   email: z.string().email('Invalid email address'),
-  password: z.string().min(8, 'Password must be at least 8 characters'),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(128, 'Password must be at most 128 characters'),
   firstName: z.string().min(1, 'First name required'),
   lastName: z.string().min(1, 'Last name required'),
   phone: indianPhoneSchema,
@@ -63,7 +63,7 @@ export async function createStaffUser(input: z.infer<typeof CreateStaffUserSchem
     })
 
     if (existingUser) {
-      throw new Error('Email already in use')
+      throw new PublicActionError('Email already in use')
     }
 
     // Hash password
@@ -127,27 +127,28 @@ export async function assignStaffToEvent(input: z.infer<typeof AssignStaffToEven
     })
 
     if (!user) {
-      throw new Error('User not found')
+      throw new PublicActionError('User not found')
     }
 
     if (user.role !== 'COORDINATOR' && user.role !== 'VOLUNTEER') {
-      throw new Error('User is not a staff member')
+      throw new PublicActionError('User is not a staff member')
     }
 
     // Derive staffRole strictly from the user's authoritative role in the database.
     const staffRole = user.role as StaffRole
     if (providedRole && providedRole !== staffRole) {
-      throw new Error(`Role mismatch: user is ${staffRole}, cannot assign as ${providedRole}`)
+      throw new PublicActionError(`Role mismatch: user is ${staffRole}, cannot assign as ${providedRole}`)
     }
 
-    // Verify event exists
-    const event = await prisma.event.findUnique({
-      where: { id: eventId },
+    // Verify event exists and is active for the current year
+    const activeYear = getActiveYear()
+    const event = await prisma.event.findFirst({
+      where: { id: eventId, year: activeYear, isActive: true },
       select: { id: true, name: true },
     })
 
     if (!event) {
-      throw new Error('Event not found')
+      throw new PublicActionError('Event not found or not active for the current year')
     }
 
     // Check if already assigned
@@ -159,7 +160,7 @@ export async function assignStaffToEvent(input: z.infer<typeof AssignStaffToEven
     })
 
     if (existing) {
-      throw new Error('Staff already assigned to this event')
+      throw new PublicActionError('Staff already assigned to this event')
     }
 
     // Create assignment
@@ -215,7 +216,7 @@ export async function removeStaffFromEvent(input: z.infer<typeof RemoveStaffFrom
     })
 
     if (!assignment) {
-      throw new Error('Assignment not found')
+      throw new PublicActionError('Assignment not found')
     }
 
     // Delete assignment
@@ -246,7 +247,7 @@ export async function deleteStaffUser(input: z.infer<typeof DeleteStaffUserSchem
     const { userId } = DeleteStaffUserSchema.parse(input)
 
     if (userId === session.userId) {
-      throw new Error('Cannot delete your own admin account')
+      throw new PublicActionError('Cannot delete your own admin account')
     }
 
     const user = await prisma.user.findUnique({
@@ -255,16 +256,15 @@ export async function deleteStaffUser(input: z.infer<typeof DeleteStaffUserSchem
     })
 
     if (!user) {
-      throw new Error('Volunteer account not found')
+      throw new PublicActionError('Volunteer account not found')
     }
 
     if (user.role !== 'COORDINATOR' && user.role !== 'VOLUNTEER') {
-      throw new Error('Only volunteer or coordinator accounts can be deleted here')
+      throw new PublicActionError('Only volunteer or coordinator accounts can be deleted here')
     }
 
     await prisma.$transaction(async (tx) => {
       await tx.eventStaffAssignment.deleteMany({ where: { userId } })
-      await tx.session.deleteMany({ where: { userId } })
       await tx.user.delete({ where: { id: userId } })
     })
 

@@ -66,19 +66,21 @@ export async function GET(
     const userRole = session.role;
     if (userRole === "ADMIN") {
       // Allowed
-    } else if (userRole === "COORDINATOR" || userRole === "VOLUNTEER") {
-      // Must be assigned to this specific event.
+    } else if (userRole === "COORDINATOR") {
+      // Must be assigned as coordinator for this specific event (matches paper-submission.ts).
       const assignment = await prisma.eventStaffAssignment.findFirst({
         where: {
           eventId,
           userId: session.userId,
-          staffRole: userRole === "COORDINATOR" ? "COORDINATOR" : "VOLUNTEER",
+          staffRole: "COORDINATOR",
         },
         select: { id: true },
       });
       if (!assignment) {
         return NextResponse.json({ error: "Unauthorized access to this event's file." }, { status: 403 });
       }
+    } else if (userRole === "VOLUNTEER") {
+      return NextResponse.json({ error: "Insufficient permissions to access submission files." }, { status: 403 });
     } else {
       const registration = await prisma.eventRegistration.findUnique({
         where: {

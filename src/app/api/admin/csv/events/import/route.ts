@@ -5,6 +5,7 @@ import { logAdminAudit } from "@/lib/admin-audit";
 import { getActiveYear } from "@/lib/edition";
 import { revalidatePublicEvents } from "@/lib/cached-queries";
 import { createRateLimiter } from "@/lib/rate-limit";
+import { normalizeSafeHref } from "@/lib/validation/safe-url";
 import {
   MULTIPART_OVERHEAD_BYTES,
   exceedsContentLength,
@@ -20,10 +21,8 @@ const eventsImportRateLimiter = createRateLimiter({
 
 async function getAdminContext() {
   const session = await getSession();
-  if (!session?.userId) return null;
-  const user = await prisma.user.findUnique({ where: { id: String(session.userId) } });
-  if (!user || user.role !== "ADMIN") return null;
-  return { id: user.id, email: user.email };
+  if (!session?.userId || session.role !== "ADMIN") return null;
+  return { id: session.userId, email: session.email };
 }
 
 function normalizeName(name: string) {
@@ -245,6 +244,12 @@ function buildEventData(
   const isAllDayProvided = hasCsvField(headerMap, ["isAllDay", "allDay"]);
   const isActiveProvided = hasCsvField(headerMap, ["isActive", "active"]);
 
+  const rawRulesUrl = readFirstCsvField(row, headerMap, ["rulesUrl", "rulesURL", "rulesLink"]) || null;
+  const rulesUrl = rawRulesUrl ? normalizeSafeHref(rawRulesUrl) : null;
+  if (rawRulesUrl && !rulesUrl) {
+    errors.push("rulesUrl must be an https://, http://, or relative /path URL.");
+  }
+
   const eventData: Prisma.EventUncheckedCreateInput = {
     name: "",
     year,
@@ -254,7 +259,7 @@ function buildEventData(
     ...(hasDateInput ? { date } : {}),
     ...(hasEndDateInput ? { endDate } : {}),
     description: readFirstCsvField(row, headerMap, ["description", "eventDescription"]) || null,
-    rulesUrl: readFirstCsvField(row, headerMap, ["rulesUrl", "rulesURL", "rulesLink"]) || null,
+    rulesUrl,
     coordinatorName: readFirstCsvField(row, headerMap, ["coordinatorName", "coordinator"]) || null,
     coordinatorPhone: readFirstCsvField(row, headerMap, ["coordinatorPhone", "coordinatorMobile"]) || null,
     trainerName: readFirstCsvField(row, headerMap, ["trainerName", "trainer"]) || null,
@@ -320,6 +325,20 @@ export async function POST(request: Request) {
   let skipped = 0;
   const errors: string[] = [];
 
+  const existingEventsByYear = new Map<number, Map<string, string>>();
+  async function getExistingEventId(year: number, eventName: string): Promise<string | null> {
+    let yearMap = existingEventsByYear.get(year);
+    if (!yearMap) {
+      const rowsForYear = await prisma.event.findMany({
+        where: { year },
+        select: { id: true, name: true },
+      });
+      yearMap = new Map(rowsForYear.map((event) => [normalizeName(event.name), event.id]));
+      existingEventsByYear.set(year, yearMap);
+    }
+    return yearMap.get(normalizeName(eventName)) ?? null;
+  }
+
   for (const [rowIndex, row] of rows.slice(1).entries()) {
     const rowNumber = rowIndex + 2;
     const rowErrors: string[] = [];
@@ -339,24 +358,23 @@ export async function POST(request: Request) {
     }
 
     if (!dryRun) {
-      const existingEvents = await prisma.event.findMany({
-        where: { year: eventData.year },
-        select: { id: true, name: true },
-      });
-      const existingEvent = existingEvents.find((event) => normalizeName(event.name) === normalizeName(name));
+      const eventYear = eventData.year ?? activeYear;
+      const existingEventId = await getExistingEventId(eventYear, name);
 
-      if (existingEvent) {
+      if (existingEventId) {
         await prisma.event.update({
-          where: { id: existingEvent.id },
+          where: { id: existingEventId },
           data: {
             ...eventData,
             name: undefined,
           },
         });
       } else {
-        await prisma.event.create({
+        const created = await prisma.event.create({
           data: eventData,
+          select: { id: true },
         });
+        existingEventsByYear.get(eventYear)?.set(normalizeName(name), created.id);
       }
     }
 

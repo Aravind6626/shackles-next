@@ -2,7 +2,15 @@ import { Prisma, Role } from "@prisma/client";
 import { ZodError } from "zod";
 import { getSession } from "@/lib/session";
 import { Permission, hasPermission } from "@/lib/permissions";
+import { DomainError } from "@/server/services/registration-helpers.service";
 import * as Sentry from "@sentry/nextjs";
+
+export class PublicActionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PublicActionError";
+  }
+}
 
 export type ActionResponse<T> =
   | { success: true; data: T; message?: string }
@@ -33,11 +41,11 @@ function toSafeClientErrorMessage(error: unknown): string {
     return "An unexpected system error occurred. Please try again.";
   }
 
-  if (error instanceof Error && error.message && error.message.length <= 200) {
+  if (error instanceof PublicActionError || error instanceof DomainError) {
     return error.message;
   }
 
-  return "An unexpected system error occurred.";
+  return "An unexpected system error occurred. Please try again.";
 }
 
 export async function executeSafeAction<T>(

@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { getSession, checkEventStaff } from '@/lib/session'
 import { Permission } from '@/lib/permissions'
+import { logAdminAudit } from '@/lib/admin-audit'
 
 export interface RubricCriterion {
   id: string
@@ -68,7 +69,14 @@ const SaveRubricSchema = z.object({
   eventId: z.string().cuid(),
   title: z.string().trim().min(1).max(150).default('Scoring Rubric'),
   numberOfJudges: z.number().int().min(1).max(10).default(1),
-  criteria: z.array(CriterionSchema).min(1, 'Add at least one scoring criterion').max(20),
+  criteria: z
+    .array(CriterionSchema)
+    .min(1, 'Add at least one scoring criterion')
+    .max(20)
+    .refine(
+      (items) => new Set(items.map((item) => item.id)).size === items.length,
+      'Duplicate criterion IDs are not allowed'
+    ),
 })
 
 const SaveScoreSchema = z.object({
@@ -225,6 +233,15 @@ export async function saveEventRubric(input: z.infer<typeof SaveRubricSchema>): 
       return rubric
     })
 
+    await logAdminAudit({
+      action: 'SCORING_RUBRIC_SAVED',
+      actorId: session.userId,
+      actorEmail: session.email || undefined,
+      target: eventId,
+      status: 'SUCCESS',
+      details: { title, numberOfJudges, maxTotalMarks, criteriaCount: criteria.length },
+    })
+
     revalidateMarkingPaths(eventId)
     return {
       success: true,
@@ -375,6 +392,18 @@ export async function saveEventScore(input: z.infer<typeof SaveScoreSchema>): Pr
       if (!access.allowed) return { success: false, error: 'Unauthorized for this event.' }
     }
 
+    const event = await prisma.event.findUnique({
+      where: { id: eventId },
+      select: { id: true, participationMode: true },
+    })
+    if (!event) return { success: false, error: 'Event not found.' }
+    if (event.participationMode !== entryType) {
+      return {
+        success: false,
+        error: `Score entry type must be ${event.participationMode} for this event.`,
+      }
+    }
+
     const rubric = await prisma.eventRubric.findUnique({ where: { eventId } })
     if (!rubric) return { success: false, error: 'Scoring criteria not configured for this event.' }
 
@@ -448,6 +477,15 @@ export async function saveEventScore(input: z.infer<typeof SaveScoreSchema>): Pr
         },
       })
     }
+
+    await logAdminAudit({
+      action: 'EVENT_SCORE_SAVED',
+      actorId: session.userId,
+      actorEmail: session.email || undefined,
+      target: entryId,
+      status: 'SUCCESS',
+      details: { eventId, entryType, totalScore },
+    })
 
     revalidateMarkingPaths(eventId)
     return { success: true, totalScore }

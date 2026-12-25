@@ -8,6 +8,7 @@ import { deleteFromR2, uploadToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { createRateLimiter, getClientIdentifier } from "@/lib/rate-limit";
+import { getActiveYear } from "@/lib/edition";
 import { buildPaperSubmissionPath } from "@/lib/paper-submission-path";
 import {
   MULTIPART_OVERHEAD_BYTES,
@@ -170,6 +171,18 @@ export async function POST(request: Request) {
 
     if (team.leaderUserId !== session.userId) {
       return NextResponse.json({ error: "Only the team leader is authorized to upload files." }, { status: 403 });
+    }
+
+    const activeYear = getActiveYear();
+    const leaderPayment = await prisma.payment.findUnique({
+      where: { userId: session.userId },
+      select: { status: true, year: true },
+    });
+    if (leaderPayment?.status !== "VERIFIED" || leaderPayment?.year !== activeYear) {
+      return NextResponse.json(
+        { error: "A verified payment for the current year is required to upload documents." },
+        { status: 403 }
+      );
     }
 
     const now = new Date();

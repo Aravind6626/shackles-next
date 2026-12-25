@@ -9,6 +9,7 @@ import { logAdminAudit } from "@/lib/admin-audit";
 import { getActiveYear } from "@/lib/edition";
 import { revalidatePublicEvents } from "@/lib/cached-queries";
 import { normalizeIndianPhone } from "@/lib/validation/phone";
+import { normalizeSafeHref } from "@/lib/validation/safe-url";
 
 
 
@@ -46,12 +47,10 @@ function parseCoordinators(formData: FormData) {
   };
 }
 
-export async function assertAdmin() {
+async function assertAdmin() {
   const session = await getSession();
-  if (!session?.userId) redirect("/login");
-  const user = await prisma.user.findUnique({ where: { id: session.userId as string } });
-  if (!user || user.role !== "ADMIN") redirect("/login");
-  return user;
+  if (!session?.userId || session.role !== "ADMIN") redirect("/login");
+  return { id: session.userId, email: session.email };
 }
 
 function revalidateEventPaths() {
@@ -70,8 +69,12 @@ export async function updateEventAction(prevState: any, formData: FormData) {
   const dateRaw = (formData.get("date") as string | null)?.trim();
   const endDateRaw = (formData.get("endDate") as string | null)?.trim();
   const description = (formData.get("description") as string | null)?.trim() || null;
-  const rulesUrl = (formData.get("rulesUrl") as string | null)?.trim() || null;
-  const submissionUrl = (formData.get("submissionUrl") as string | null)?.trim() || null;
+  const rulesUrlRaw = (formData.get("rulesUrl") as string | null)?.trim() || null;
+  const submissionUrlRaw = (formData.get("submissionUrl") as string | null)?.trim() || null;
+  const rulesUrl = rulesUrlRaw ? normalizeSafeHref(rulesUrlRaw) : null;
+  const submissionUrl = submissionUrlRaw ? normalizeSafeHref(submissionUrlRaw) : null;
+  if (rulesUrlRaw && !rulesUrl) return { error: "Invalid rules URL. Use an https://, http://, or relative /path URL." };
+  if (submissionUrlRaw && !submissionUrl) return { error: "Invalid submission URL. Use an https://, http://, or relative /path URL." };
   const submissionDeadlineRaw = (formData.get("submissionDeadline") as string | null)?.trim();
   const submissionDeadline = submissionDeadlineRaw ? new Date(submissionDeadlineRaw) : null;
   const coordinatorDetails = parseCoordinators(formData);
@@ -105,12 +108,12 @@ export async function updateEventAction(prevState: any, formData: FormData) {
   if (date && endDate && endDate < date) return { error: "End date cannot be before start date" };
   if (!Number.isInteger(year) || year < 2000 || year > 3000) return { error: "Invalid event year" };
 
-  if (maxParticipants != null && maxParticipants < 1) return { error: "Max participants must be at least 1" };
-  if (maxTeams != null && maxTeams < 1) return { error: "Max teams must be at least 1" };
+  if (maxParticipants != null && (!Number.isInteger(maxParticipants) || maxParticipants < 1)) return { error: "Max participants must be a whole number of at least 1" };
+  if (maxTeams != null && (!Number.isInteger(maxTeams) || maxTeams < 1)) return { error: "Max teams must be a whole number of at least 1" };
 
   if (participationMode === "TEAM") {
-    if (teamMinSize != null && teamMinSize < 1) return { error: "Min team size must be at least 1" };
-    if (teamMaxSize != null && teamMaxSize < 1) return { error: "Max team size must be at least 1" };
+    if (teamMinSize != null && (!Number.isInteger(teamMinSize) || teamMinSize < 1)) return { error: "Min team size must be a whole number of at least 1" };
+    if (teamMaxSize != null && (!Number.isInteger(teamMaxSize) || teamMaxSize < 1)) return { error: "Max team size must be a whole number of at least 1" };
     if (teamMinSize != null && teamMaxSize != null && teamMinSize > teamMaxSize) return { error: "Min team size cannot exceed max team size" };
   }
 
@@ -176,8 +179,12 @@ export async function createEventAction(prevState: any, formData: FormData) {
   const dateRaw = (formData.get("date") as string | null)?.trim();
   const endDateRaw = (formData.get("endDate") as string | null)?.trim();
   const description = (formData.get("description") as string | null)?.trim() || null;
-  const rulesUrl = (formData.get("rulesUrl") as string | null)?.trim() || null;
-  const submissionUrl = (formData.get("submissionUrl") as string | null)?.trim() || null;
+  const rulesUrlRaw = (formData.get("rulesUrl") as string | null)?.trim() || null;
+  const submissionUrlRaw = (formData.get("submissionUrl") as string | null)?.trim() || null;
+  const rulesUrl = rulesUrlRaw ? normalizeSafeHref(rulesUrlRaw) : null;
+  const submissionUrl = submissionUrlRaw ? normalizeSafeHref(submissionUrlRaw) : null;
+  if (rulesUrlRaw && !rulesUrl) return { error: "Invalid rules URL. Use an https://, http://, or relative /path URL." };
+  if (submissionUrlRaw && !submissionUrl) return { error: "Invalid submission URL. Use an https://, http://, or relative /path URL." };
   const submissionDeadlineRaw = (formData.get("submissionDeadline") as string | null)?.trim();
   const submissionDeadline = submissionDeadlineRaw ? new Date(submissionDeadlineRaw) : null;
   const coordinatorDetails = parseCoordinators(formData);
@@ -216,6 +223,10 @@ export async function createEventAction(prevState: any, formData: FormData) {
     return { error: "Invalid date format" };
   }
 
+  if (submissionDeadline && Number.isNaN(submissionDeadline.getTime())) {
+    return { error: "Invalid submission deadline format" };
+  }
+
   if (date && endDate && endDate < date) {
     return { error: "End date cannot be before start date" };
   }
@@ -224,20 +235,20 @@ export async function createEventAction(prevState: any, formData: FormData) {
     return { error: "Invalid coordinator details. Please ensure names and valid Indian phone numbers are filled" };
   }
 
-  if (maxParticipants != null && (!Number.isFinite(maxParticipants) || maxParticipants < 1)) {
-    return { error: "Max participants must be at least 1" };
+  if (maxParticipants != null && (!Number.isInteger(maxParticipants) || maxParticipants < 1)) {
+    return { error: "Max participants must be a whole number of at least 1" };
   }
 
-  if (maxTeams != null && (!Number.isFinite(maxTeams) || maxTeams < 1)) {
-    return { error: "Max teams must be at least 1" };
+  if (maxTeams != null && (!Number.isInteger(maxTeams) || maxTeams < 1)) {
+    return { error: "Max teams must be a whole number of at least 1" };
   }
 
   if (participationMode === "TEAM") {
-    if (teamMinSize != null && (!Number.isFinite(teamMinSize) || teamMinSize < 1)) {
-      return { error: "Min team size must be at least 1" };
+    if (teamMinSize != null && (!Number.isInteger(teamMinSize) || teamMinSize < 1)) {
+      return { error: "Min team size must be a whole number of at least 1" };
     }
-    if (teamMaxSize != null && (!Number.isFinite(teamMaxSize) || teamMaxSize < 1)) {
-      return { error: "Max team size must be at least 1" };
+    if (teamMaxSize != null && (!Number.isInteger(teamMaxSize) || teamMaxSize < 1)) {
+      return { error: "Max team size must be a whole number of at least 1" };
     }
     if (teamMinSize != null && teamMaxSize != null && teamMinSize > teamMaxSize) {
       return { error: "Min team size cannot exceed max team size" };
@@ -246,7 +257,7 @@ export async function createEventAction(prevState: any, formData: FormData) {
 
   const existingEvent = await prisma.event.findFirst({
     where: {
-      name,
+      name: { equals: name, mode: "insensitive" },
       year,
     },
     select: { id: true },
