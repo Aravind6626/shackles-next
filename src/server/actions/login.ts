@@ -1,14 +1,24 @@
 'use server'
 
 import { z } from "zod";
+import { headers } from "next/headers";
 import { signIn } from "@/auth";
 import { AuthError } from "next-auth";
 import { prisma } from "@/lib/prisma";
-import { createRateLimiter, rateLimitPresets } from "@/lib/rate-limit";
+import {
+  createRateLimiter,
+  getClientIdentifierFromHeaders,
+  rateLimitPresets,
+} from "@/lib/rate-limit";
 
-const loginRateLimiter = createRateLimiter({
+const loginAccountRateLimiter = createRateLimiter({
   ...rateLimitPresets.auth,
-  keyPrefix: "ratelimit:login",
+  keyPrefix: "ratelimit:login:account",
+});
+
+const loginIpRateLimiter = createRateLimiter({
+  ...rateLimitPresets.authIp,
+  keyPrefix: "ratelimit:login:ip",
 });
 
 const LoginSchema = z.object({
@@ -28,9 +38,15 @@ export async function loginUser(prevState: unknown, formData: FormData) {
   const email = result.data.email.trim().toLowerCase();
   const password = result.data.password;
 
-  // FIX 4: Rate limit before DB lookup to prevent brute force
-  const rateLimitResult = await loginRateLimiter.limit(email);
-  if (!rateLimitResult.success) {
+  // FIX 4: Rate limit before DB lookup to prevent brute force.
+  // Enforce both per-IP and per-account buckets so an attacker cannot rotate
+  // one dimension to bypass the other.
+  const clientIp = getClientIdentifierFromHeaders(await headers());
+  const [accountLimitResult, ipLimitResult] = await Promise.all([
+    loginAccountRateLimiter.limit(email),
+    loginIpRateLimiter.limit(clientIp),
+  ]);
+  if (!accountLimitResult.success || !ipLimitResult.success) {
     return { error: "Too many login attempts. Please try again later." };
   }
 

@@ -161,7 +161,7 @@ export const getCachedDashboardStats = unstable_cache(
                   },
                 },
               },
-              select: { teamSize: true },
+              select: { teamId: true, teamSize: true },
             },
           },
         })

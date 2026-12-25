@@ -4,6 +4,8 @@
  * Prompts team leader to upload abstract via Google Drive link.
  */
 
+import { wrapEmailLayout } from '@/lib/email';
+
 export type AbstractUploadRequestEmailData = {
   memberName: string;
   teamName: string;
@@ -15,77 +17,60 @@ export type AbstractUploadRequestEmailData = {
 
 export function buildAbstractUploadRequestEmail(data: AbstractUploadRequestEmailData): string {
   const deadlineBlock = data.abstractDeadline
-    ? `<div style="margin:20px 0;padding:16px;background:#1a1a2e;border-radius:8px;border:1px solid #2a2a3a;text-align:center;">
-         <p style="margin:0 0 4px;font-size:12px;color:#8888aa;text-transform:uppercase;letter-spacing:0.5px;">Submission Deadline</p>
-         <p style="margin:0;font-size:20px;font-weight:700;color:#ff6b6b;">${data.abstractDeadline}</p>
-       </div>`
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0;background-color:#fef2f2;border:1px solid #fecaca;border-radius:10px;">
+         <tr>
+           <td align="center" style="padding:16px 14px;">
+             <p style="margin:0 0 4px;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#991b1b;">Submission Deadline</p>
+             <p style="margin:0;font-size:18px;font-weight:700;color:#dc2626;">${data.abstractDeadline}</p>
+           </td>
+         </tr>
+       </table>`
     : '';
 
   const ctaBlock = data.isLeader
-    ? `<a href="${data.dashboardUrl}" 
-         style="display:inline-block;margin-top:16px;padding:12px 32px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;border-radius:8px;font-size:14px;font-weight:600;text-decoration:none;">
-        Upload Abstract
-      </a>
-      <p style="margin-top:12px;font-size:13px;color:#aaa;">
-        Upload your abstract directly on your dashboard.
-      </p>`
-    : `<p style="margin-top:16px;font-size:14px;color:#cccccc;background:#1a1a2e;border-radius:8px;padding:16px;border:1px solid #2a2a3a;">
-        Your <strong style="color:#fff;">Team Leader</strong> will upload the abstract on behalf of the team.
-        Please coordinate with them to ensure timely submission.
-      </p>`;
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:20px auto 0;">
+         <tr>
+           <td align="center" style="border-radius:8px;background-color:#111827;">
+             <a href="${data.dashboardUrl}"
+                style="display:inline-block;padding:12px 28px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">
+               Upload Abstract
+             </a>
+           </td>
+         </tr>
+       </table>
+       <p style="margin:10px 0 0;font-size:12px;color:#6b7280;text-align:center;">
+         Upload your abstract directly on your dashboard.
+       </p>`
+    : `<div style="margin-top:16px;padding:14px 16px;background-color:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;font-size:13px;line-height:1.6;color:#374151;">
+         Your <strong style="color:#111827;">Team Leader</strong> will upload the abstract on behalf of the team.
+         Please coordinate with them to ensure timely submission.
+       </div>`;
 
-  return `
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Submit Your Abstract</title></head>
-<body style="margin:0;padding:0;background:#0d0d0d;font-family:'Segoe UI',Arial,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#0d0d0d;padding:32px 0;">
-    <tr><td align="center">
-      <table width="540" cellpadding="0" cellspacing="0" style="background:#13131a;border-radius:12px;overflow:hidden;border:1px solid #2a2a3a;">
+  return wrapEmailLayout(
+    'Submit Your Abstract — Shackles Symposium',
+    `<h2 style="margin:0 0 6px;font-size:22px;line-height:1.3;color:#111827;">📄 Abstract Submission Required</h2>
+     <p style="margin:0 0 18px;font-size:13px;color:#6b7280;">Your team has been locked — now submit your abstract.</p>
 
-        <!-- Header -->
-        <tr><td style="padding:28px 36px 20px;border-bottom:1px solid #2a2a3a;">
-          <p style="margin:0;font-size:22px;font-weight:700;color:#ffffff;">📄 Abstract Submission Required</p>
-          <p style="margin:6px 0 0;font-size:14px;color:#8888aa;">Your team has been locked — now submit your abstract.</p>
-        </td></tr>
+     <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#374151;">Dear ${data.memberName},</p>
+     <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#374151;">
+       Your team <strong>${data.teamName}</strong> has been successfully locked for <strong>${data.eventName}</strong>.
+       The next step is to submit your abstract.
+     </p>
 
-        <!-- Body -->
-        <tr><td style="padding:24px 36px 28px;">
-          <p style="margin:0 0 16px;font-size:15px;color:#cccccc;">Dear ${data.memberName},</p>
-          <p style="margin:0 0 20px;font-size:15px;color:#cccccc;">
-            Your team <strong style="color:#fff;">${data.teamName}</strong> has been successfully locked for
-            <strong style="color:#fff;">${data.eventName}</strong>. 
-            The next step is to submit your abstract.
-          </p>
+     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;">
+       <tr>
+         <td style="padding:16px;">
+           <p style="margin:0 0 8px;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#6b7280;">How to Submit</p>
+           <ol style="margin:0;padding-left:20px;font-size:13px;color:#374151;line-height:1.8;">
+             <li>Prepare your abstract document (PDF or Word, max 10MB)</li>
+             <li>Go to your team dashboard on the website</li>
+             <li>Upload the document directly using the upload portal</li>
+           </ol>
+         </td>
+       </tr>
+     </table>
 
-          <!-- Instructions -->
-          <table width="100%" cellpadding="0" cellspacing="0" style="background:#1a1a2e;border-radius:8px;border:1px solid #2a2a3a;margin-bottom:16px;">
-            <tr><td style="padding:16px 20px;">
-              <p style="margin:0 0 10px;font-size:13px;font-weight:600;color:#8888aa;text-transform:uppercase;letter-spacing:0.5px;">How to Submit</p>
-              <ol style="margin:0;padding-left:20px;font-size:13px;color:#aaa;line-height:2;">
-                <li>Prepare your abstract document (PDF or Word, max 10MB)</li>
-                <li>Go to your team dashboard on the website</li>
-                <li>Upload the document directly using the upload portal</li>
-              </ol>
-            </td></tr>
-          </table>
-
-          ${deadlineBlock}
-
-          <div style="text-align:center;">
-            ${ctaBlock}
-          </div>
-        </td></tr>
-
-        <!-- Footer -->
-        <tr><td style="padding:16px 36px;border-top:1px solid #2a2a3a;text-align:center;">
-          <p style="margin:0;font-size:12px;color:#555;">— Team Shackles Symposium</p>
-          <p style="margin:4px 0 0;font-size:11px;color:#444;">This is an automated email. Please do not reply.</p>
-        </td></tr>
-
-      </table>
-    </td></tr>
-  </table>
-</body>
-</html>`;
+     ${deadlineBlock}
+     ${ctaBlock}`
+  );
 }

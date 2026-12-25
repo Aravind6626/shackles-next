@@ -2,7 +2,7 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { prisma } from '@/lib/prisma';
 import { getSession, requireManageRegistrationsAccess } from '@/lib/session';
-import { MemberDeleteForm, TeamDeleteForm, LockTeamButton } from '@/components/features/admin/EventRegistrationDeleteForms';
+import { MemberDeleteForm, TeamDeleteForm, LockTeamButton, UnlockTeamButton } from '@/components/features/admin/EventRegistrationDeleteForms';
 import { ChangeLeaderForm } from '@/components/features/admin/ChangeLeaderForm';
 import { ArrowLeft, Download, Users, CheckCircle2, Trophy } from 'lucide-react';
 
@@ -28,6 +28,8 @@ export default async function EventRegistrationDetailPage({
 }) {
     const { eventId } = await params;
     await requireManageRegistrationsAccess(eventId);
+    const session = await getSession();
+    const isAdmin = session?.role === 'ADMIN';
     const resolvedSearchParams = (await searchParams) ?? {};
     const success = typeof resolvedSearchParams?.success === 'string' ? resolvedSearchParams.success : '';
     const error = typeof resolvedSearchParams?.error === 'string' ? resolvedSearchParams.error : '';
@@ -54,7 +56,7 @@ export default async function EventRegistrationDetailPage({
     if (!event) redirect('/admin/event-registrations');
 
     const totalRegistrations = event.registrations.reduce(
-        (sum, reg) => sum + (reg.teamId ? reg.teamSize || 1 : 1),
+        (sum, reg) => sum + (reg.teamId ? 1 : reg.teamSize || 1),
         0
     );
     const attended = event.registrations.filter((r) => r.attended).length;
@@ -230,9 +232,11 @@ export default async function EventRegistrationDetailPage({
                                                     }))}
                                                 />
                                             )}
-                                            {team.status !== 'LOCKED' && (
+                                            {team.status !== 'LOCKED' ? (
                                                 <LockTeamButton teamId={team.id} teamName={team.name} eventId={eventId} />
-                                            )}
+                                            ) : isAdmin ? (
+                                                <UnlockTeamButton teamId={team.id} teamName={team.name} eventId={eventId} />
+                                            ) : null}
                                             <TeamDeleteForm teamId={team.id} teamName={team.name} eventId={eventId} />
                                         </div>
                                     </div>

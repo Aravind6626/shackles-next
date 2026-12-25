@@ -37,11 +37,12 @@ model User {
   verificationToken     String?                @unique
   resetToken            String?                @unique
   resetTokenExpiry      DateTime?
+  sessionVersion        Int                    @default(0)
   accommodation         Accommodation?
   contactMessages       ContactMessage[]
   registrations         EventRegistration[]
   staffAssignments      EventStaffAssignment[]
-  judgeMarkings         JudgeMarking[]
+  eventScores           EventScore[]
   createdOnSpotProfiles OnSpotProfile[]        @relation("OnSpotProfileCreator")
   onSpotProfile         OnSpotProfile?
   payment               Payment?
@@ -151,7 +152,8 @@ model Event {
   updatedAt                  DateTime               @updatedAt
   registrations              EventRegistration[]
   staffAssignments           EventStaffAssignment[]
-  markingCriteria            MarkingCriteria?
+  rubric                     EventRubric?
+  scores                     EventScore[]
   teams                      Team[]
   paperSubmissions           PaperSubmission[]
 
@@ -191,11 +193,10 @@ model Team {
   createdAt                  DateTime            @default(now())
   updatedAt                  DateTime            @updatedAt
   members                    EventRegistration[]
-  judgeMarkings              JudgeMarking[]
   event                      Event               @relation(fields: [eventId], references: [id], onDelete: Cascade)
   leader                     User?               @relation("TeamLeader", fields: [leaderUserId], references: [id])
   invites                    TeamInvite[]
-  teamMarks                  TeamMark[]
+  scores                     EventScore[]
   paperSubmission            PaperSubmission?
 
   @@unique([eventId, nameNormalized])
@@ -306,93 +307,41 @@ model VerificationToken {
   @@unique([identifier, token])
 }
 
-model MarkingCriteria {
-  id             String              @id @default(cuid())
-  eventId        String              @unique
-  name           String              @default("Default Marking Criteria")
-  description    String?
-  maxMarks       Int                 @default(100)
-  numberOfJudges Int                 @default(3)
-  createdAt      DateTime            @default(now())
-  updatedAt      DateTime            @updatedAt
-  components     CriteriaComponent[]
-  judgeMarkings  JudgeMarking[]
-  event          Event               @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  teamMarks      TeamMark[]
+model EventRubric {
+  id             String       @id @default(cuid())
+  eventId        String       @unique
+  title          String       @default("Scoring Rubric")
+  numberOfJudges Int          @default(1)
+  maxTotalMarks  Int          @default(100)
+  criteria       Json
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  event          Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  scores         EventScore[]
 
   @@index([eventId])
 }
 
-model CriteriaComponent {
-  id                   String          @id @default(cuid())
-  markingCriteriaId    String
-  name                 String
-  description          String?
-  weightPercentage     Decimal         @db.Decimal(5, 2)
-  maxMarksForComponent Int
-  order                Int             @default(0)
-  createdAt            DateTime        @default(now())
-  updatedAt            DateTime        @updatedAt
-  componentMarks       ComponentMark[]
-  criteria             MarkingCriteria @relation(fields: [markingCriteriaId], references: [id], onDelete: Cascade)
-  judgeMarkings        JudgeMarking[]
+model EventScore {
+  id         String      @id @default(cuid())
+  eventId    String
+  rubricId   String
+  teamId     String?
+  userId     String?
+  scores     Json
+  totalScore Decimal     @default(0) @db.Decimal(6, 2)
+  notes      String?
+  updatedBy  String?
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  event      Event       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  rubric     EventRubric @relation(fields: [rubricId], references: [id], onDelete: Cascade)
+  team       Team?       @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user       User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@unique([markingCriteriaId, order])
-  @@index([markingCriteriaId])
-}
-
-model TeamMark {
-  id                String          @id @default(cuid())
-  teamId            String
-  markingCriteriaId String
-  totalMarks        Decimal         @default(0) @db.Decimal(6, 2)
-  judgeCount        Int             @default(0)
-  isSubmitted       Boolean         @default(false)
-  submittedByAdmin  Boolean         @default(false)
-  submittedAt       DateTime?
-  submittedBy       String?
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
-  componentMarks    ComponentMark[]
-  criteria          MarkingCriteria @relation(fields: [markingCriteriaId], references: [id], onDelete: Cascade)
-  team              Team            @relation(fields: [teamId], references: [id], onDelete: Cascade)
-
-  @@unique([teamId, markingCriteriaId])
-  @@index([markingCriteriaId, isSubmitted])
-}
-
-model ComponentMark {
-  id           String            @id @default(cuid())
-  teamMarkId   String
-  componentId  String
-  averageMarks Decimal           @default(0) @db.Decimal(6, 2)
-  judgeCount   Int               @default(0)
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
-  component    CriteriaComponent @relation(fields: [componentId], references: [id], onDelete: Cascade)
-  teamMark     TeamMark          @relation(fields: [teamMarkId], references: [id], onDelete: Cascade)
-
-  @@unique([teamMarkId, componentId])
-  @@index([teamMarkId, componentId])
-}
-
-model JudgeMarking {
-  id                String            @id @default(cuid())
-  teamId            String
-  markingCriteriaId String
-  componentId       String
-  judgeId           String
-  marksAwarded      Decimal           @db.Decimal(6, 2)
-  judgeNotes        String?
-  createdAt         DateTime          @default(now())
-  updatedAt         DateTime          @updatedAt
-  component         CriteriaComponent @relation(fields: [componentId], references: [id], onDelete: Cascade)
-  judge             User              @relation(fields: [judgeId], references: [id], onDelete: Cascade)
-  criteria          MarkingCriteria   @relation(fields: [markingCriteriaId], references: [id], onDelete: Cascade)
-  team              Team              @relation(fields: [teamId], references: [id], onDelete: Cascade)
-
-  @@unique([teamId, markingCriteriaId, componentId, judgeId])
-  @@index([markingCriteriaId, judgeId])
+  @@unique([eventId, teamId])
+  @@unique([eventId, userId])
+  @@index([eventId, totalScore])
 }
 
 enum Role {
@@ -531,4 +480,27 @@ enum PaperSelectionStatus {
   PENDING
   SELECTED
   REJECTED
+}
+
+model RateLimitBucket {
+  key       String   @id
+  count     Int      @default(0)
+  resetAt   DateTime @map("reset_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([resetAt])
+  @@map("RateLimitBucket")
+}
+
+/// Verbatim JSONB archive of the legacy marking tables removed by the
+/// 20261224234000_simplify_marking_schema migration.
+model LegacyMarkingBackup {
+  id         String   @id
+  tableName  String   @map("table_name")
+  rowId      String   @map("row_id")
+  rowData    Json     @map("row_data")
+  archivedAt DateTime @default(now()) @map("archived_at")
+
+  @@index([tableName])
+  @@map("LegacyMarkingBackup")
 }

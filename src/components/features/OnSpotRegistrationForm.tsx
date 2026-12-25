@@ -46,7 +46,7 @@ export default function OnSpotRegistrationForm() {
       password: '',
       confirmPassword: '',
       registrationType: 'GENERAL',
-      amount: 500,
+      amount: 299,
       paymentChannel: 'CASH',
       transactionId: '',
       proofUrl: '',
@@ -309,6 +309,23 @@ export default function OnSpotRegistrationForm() {
           {errors.transactionId && <p className="mt-1 text-xs text-red-500">{errors.transactionId.message}</p>}
         </div>
       </div>
+
+      {paymentChannel === 'ONLINE' && (() => {
+        const selectedPass = PASS_OPTIONS.find((p) => p.id === registrationType) ?? PASS_OPTIONS[0];
+        return (
+          <div className="rounded-xl border border-gray-200 bg-gray-50 p-5 text-center">
+            <p className="mb-2 text-sm text-gray-500">Scan QR to Pay ({selectedPass.label})</p>
+            <div className="mx-auto mb-3 flex h-52 w-52 items-center justify-center rounded-lg border-2 border-gray-200 bg-white p-2">
+              <img
+                src={selectedPass.qrImage}
+                alt={`Payment QR code for ${selectedPass.label} pass (₹${selectedPass.amount})`}
+                className="h-full w-full object-contain"
+              />
+            </div>
+            <p className="text-2xl font-black text-green-600">₹ {selectedPass.amount}</p>
+          </div>
+        );
+      })()}
 
       <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
         <label className="block text-sm font-medium text-gray-700">Upload Payment Proof (optional for CASH)</label>

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { auth } from "@/auth";
+import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 
 const MIME_TYPES: Record<string, string> = {
@@ -22,8 +22,8 @@ export async function GET(
 ) {
   const { path: rawSegments } = await params;
 
-  const session = await auth();
-  if (!session?.user?.id) {
+  const session = await getSession();
+  if (!session?.userId) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
 
@@ -50,7 +50,7 @@ export async function GET(
   const canonicalKey = `payment-proofs/${relativePath}`;
 
   // Authorization: ADMIN or the payment owner only.
-  if (session.user.role !== "ADMIN") {
+  if (session.role !== "ADMIN") {
     const payment = await prisma.payment.findFirst({
       where: {
         OR: [
@@ -63,7 +63,7 @@ export async function GET(
       select: { userId: true },
     });
 
-    if (!payment || payment.userId !== session.user.id) {
+    if (!payment || payment.userId !== session.userId) {
       return NextResponse.json({ error: "Unauthorized access to this file." }, { status: 403 });
     }
   }

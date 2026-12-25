@@ -42,9 +42,9 @@ async function main() {
     const gender = genders[i];
     
     // Amount logic (just for mock payment)
-    let amount = 500;
-    if (type === 'WORKSHOP') amount = 300;
-    if (type === 'COMBO') amount = 800;
+    let amount = 299;
+    if (type === 'WORKSHOP') amount = 199;
+    if (type === 'COMBO') amount = 449;
 
     const user = {
       firstName: `TestUser${i + 1}`,
@@ -66,9 +66,9 @@ async function main() {
 
   // Create users sequentially or in a transaction to create payments too
   for (const userData of usersToCreate) {
-    let amount = 500;
-    if (userData.registrationType === 'WORKSHOP') amount = 300;
-    if (userData.registrationType === 'COMBO') amount = 800;
+    let amount = 299;
+    if (userData.registrationType === 'WORKSHOP') amount = 199;
+    if (userData.registrationType === 'COMBO') amount = 449;
 
     await prisma.user.create({
       data: {

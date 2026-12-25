@@ -297,8 +297,15 @@ export async function joinTeamViaCode(input: { eventName: string; teamCode?: str
       let inviteRecord = null
 
       if (input.teamCode) {
-        team = await tx.team.findUnique({
-          where: { eventId_teamCode: { eventId: event.id, teamCode: normalizeTeamCode(input.teamCode) } },
+        const normalizedCode = normalizeTeamCode(input.teamCode)
+        team = await tx.team.findFirst({
+          where: {
+            eventId: event.id,
+            OR: [
+              { teamCode: { equals: normalizedCode, mode: 'insensitive' } },
+              { joinCode: { equals: normalizedCode, mode: 'insensitive' } },
+            ],
+          },
         })
       } else if (input.inviteToken) {
         const invite = await tx.teamInvite.findUnique({
@@ -362,6 +369,7 @@ export async function joinTeamViaCode(input: { eventName: string; teamCode?: str
     if (result.error) return { success: false, error: result.error }
     revalidatePath('/events')
     revalidatePath('/userDashboard')
+    revalidatePath('/admin/event-registrations', 'layout')
     return { success: true, message: result.message, teamCode: result.teamCode }
   } catch (error) {
     return { success: false, error: 'Registration failed.' }
@@ -410,6 +418,7 @@ export async function completeTeamRegistration(input: { eventName: string; teamC
     if (result.error) return { success: false, error: result.error }
     revalidatePath('/events')
     revalidatePath('/userDashboard')
+    revalidatePath('/admin/event-registrations', 'layout')
     return { success: true, message: result.message, teamCode: result.teamCode }
   } catch (error) {
     return { success: false, error: 'Failed to lock team.' }

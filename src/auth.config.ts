@@ -24,6 +24,7 @@ export const authConfig: NextAuthConfig = {
       if (user) {
         token.id = user.id;
         token.role = user.role;
+        token.sessionVersion = user.sessionVersion ?? 0;
       }
       return token;
     },
@@ -39,6 +40,7 @@ export const authConfig: NextAuthConfig = {
         if (token.role) {
           session.user.role = token.role;
         }
+        session.user.sessionVersion = typeof token.sessionVersion === "number" ? token.sessionVersion : 0;
       }
       return session;
     },
@@ -46,6 +48,13 @@ export const authConfig: NextAuthConfig = {
       const isLoggedIn = !!auth?.user;
       const pathname = nextUrl.pathname;
       const userRole = auth?.user?.role as string | undefined;
+
+      const isStaff =
+        userRole === "ADMIN" ||
+        userRole === "COORDINATOR" ||
+        userRole === "VOLUNTEER";
+      const isPathOrChild = (base: string) =>
+        pathname === base || pathname.startsWith(`${base}/`);
 
       // --- 1. Public API routes ---
       if (
@@ -58,40 +67,59 @@ export const authConfig: NextAuthConfig = {
         return true;
       }
 
-      // --- 2. Administrative Paths (API & UI) ---
-      const isAdminRoute = pathname.startsWith("/admin");
+      // --- 2. Administrative API routes ---
+      // Each route also performs its own authorization; these edge rules keep
+      // the surface area aligned with the module's intended audience.
       const isAdminApi = pathname.startsWith("/api/admin");
+      if (isAdminApi) {
+        if (!isLoggedIn || !isStaff) return false;
 
-      if (isAdminRoute || isAdminApi) {
-        if (!isLoggedIn) return false;
-
-        // Higher-level roles (ADMIN, COORDINATOR, VOLUNTEER)
-        const isStaff = userRole === "ADMIN" || userRole === "COORDINATOR" || userRole === "VOLUNTEER";
-        if (!isStaff) return false;
-
-        // Specific sub-paths for restricted staff access
-        const isRestrictedStaffPath = 
-          pathname.includes("/marking") || 
-          pathname.includes("/scanner") || 
-          pathname.includes("/event-registrations") ||
-          pathname.includes("/paper-submissions");
-
-        if (isRestrictedStaffPath) {
-          // Both Volunteers and Coordinators can access these specific modules
-          return true;
+        // Attendance export and abstract ZIP downloads support assigned
+        // coordinators as well as admins (enforced again inside the handlers).
+        if (
+          isPathOrChild("/api/admin/csv/attendance") ||
+          isPathOrChild("/api/admin/download-abstracts")
+        ) {
+          return userRole === "ADMIN" || userRole === "COORDINATOR";
         }
 
-        // Only SuperAdmins can access everything else in /admin or /api/admin
         return userRole === "ADMIN";
       }
 
-      // --- 3. Protected User Routes ---
-      const isUserRoute = pathname.startsWith("/userDashboard") || pathname.startsWith("/(protected)");
+      // --- 3. Administrative UI routes ---
+      const isAdminRoute = pathname.startsWith("/admin");
+      if (isAdminRoute) {
+        if (!isLoggedIn || !isStaff) return false;
+
+        // Scanner terminals are available to all staff roles.
+        if (isPathOrChild("/admin/scanner")) {
+          return true;
+        }
+
+        // Marking and registration/submission management are coordinator+ only.
+        if (
+          isPathOrChild("/admin/marking") ||
+          isPathOrChild("/admin/event-registrations") ||
+          isPathOrChild("/admin/paper-submissions")
+        ) {
+          return userRole === "ADMIN" || userRole === "COORDINATOR";
+        }
+
+        // Everything else under /admin is SuperAdmin-only.
+        return userRole === "ADMIN";
+      }
+
+      // --- 4. Protected user routes ---
+      // Route groups like (protected) are not part of the URL path.
+      const isUserRoute =
+        pathname.startsWith("/userDashboard") ||
+        pathname.startsWith("/accommodation") ||
+        pathname.startsWith("/submit-abstract");
       if (isUserRoute) {
         return isLoggedIn;
       }
 
-      // --- 4. Other API routes ---
+      // --- 5. Other API routes ---
       if (pathname.startsWith("/api/")) {
         return isLoggedIn;
       }

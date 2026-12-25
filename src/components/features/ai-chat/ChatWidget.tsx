@@ -26,10 +26,18 @@ function MascotAvatar({ size = 40, className = '' }: { size?: number; className?
   );
 }
 
+interface ChatSource {
+  documentId: string;
+  title: string;
+  section?: string;
+  page?: number;
+}
+
 interface Message {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  sources?: ChatSource[];
 }
 
 function formatAssistantContent(content: string): React.ReactNode {
@@ -66,6 +74,7 @@ export default function ChatWidget() {
   const [hasUnread, setHasUnread] = useState(false);
 
   const [messages, setMessages] = useState<Message[]>([]);
+  const [historyToken, setHistoryToken] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -110,7 +119,10 @@ export default function ChatWidget() {
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: updatedMessages }),
+        body: JSON.stringify({
+          question: text,
+          historyToken: historyToken ?? undefined,
+        }),
       });
 
       if (!response.ok) {
@@ -133,20 +145,66 @@ export default function ChatWidget() {
         { id: assistantMessageId, role: 'assistant', content: "" }
       ]);
 
+      let lineBuffer = "";
+      let streamError = false;
+
+      const handleLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let event: { type?: string; text?: string; sources?: ChatSource[]; message?: string; historyToken?: string };
+        try {
+          event = JSON.parse(trimmed);
+        } catch (parseError) {
+          console.error('Invalid chat stream event:', parseError, trimmed);
+          return;
+        }
+
+        if (event.type === 'delta' && typeof event.text === 'string') {
+          const chunkText = event.text;
+          setMessages((prev) =>
+              prev.map((msg) =>
+                  msg.id === assistantMessageId
+                      ? { ...msg, content: msg.content + chunkText }
+                      : msg
+              )
+          );
+        } else if (event.type === 'state' && typeof event.historyToken === 'string') {
+          setHistoryToken(event.historyToken);
+        } else if (event.type === 'sources' && Array.isArray(event.sources)) {
+          setMessages((prev) =>
+              prev.map((msg) =>
+                  msg.id === assistantMessageId
+                      ? { ...msg, sources: event.sources }
+                      : msg
+              )
+          );
+        } else if (event.type === 'error') {
+          streamError = true;
+          setError(true);
+        }
+      };
+
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
 
-        const chunkText = decoder.decode(value, { stream: true });
+        lineBuffer += decoder.decode(value, { stream: true });
+        let newlineIndex = lineBuffer.indexOf('\n');
+        while (newlineIndex !== -1) {
+          const line = lineBuffer.slice(0, newlineIndex);
+          lineBuffer = lineBuffer.slice(newlineIndex + 1);
+          handleLine(line);
+          newlineIndex = lineBuffer.indexOf('\n');
+        }
+      }
 
-        // Update the target message immutably so Strict Mode does not duplicate chunks
-        setMessages((prev) =>
-            prev.map((msg) =>
-                msg.id === assistantMessageId
-                    ? { ...msg, content: msg.content + chunkText }
-                    : msg
-            )
-        );
+      lineBuffer += decoder.decode();
+      if (lineBuffer.trim()) {
+        handleLine(lineBuffer);
+      }
+
+      if (streamError) {
+        setError(true);
       }
     } catch (err) {
       console.error('Chat error:', err);
@@ -171,7 +229,7 @@ export default function ChatWidget() {
 
         {/* Chat Window */}
         {isOpen && (
-            <div className="mb-4 w-[350px] sm:w-[400px] h-[550px] max-h-[80vh] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-gray-100 transition-all duration-300 ease-in-out">
+            <div className="mb-4 w-[calc(100vw-2rem)] sm:w-[460px] md:w-[500px] h-[640px] max-h-[82vh] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-gray-100 transition-all duration-300 ease-in-out">
 
               {/* Header */}
               <div className="bg-gradient-to-r from-[#161616] via-[#1f1b12] to-[#d89b11] p-4 text-white flex items-start justify-between gap-4 shadow-md border-b border-amber-400/20">
@@ -230,20 +288,23 @@ export default function ChatWidget() {
                         key={m.id}
                         className={`flex w-full ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
-                      <div className={`flex max-w-[85%] ${m.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
+                      <div className={`flex max-w-[92%] ${m.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
                         <div className={`flex-shrink-0 h-8 w-8 rounded-full flex items-center justify-center mt-1
                     ${m.role === 'user' ? 'bg-indigo-100 text-indigo-600 ml-2' : 'bg-amber-100 text-amber-950 mr-2 ring-1 ring-amber-200'}`}
                         >
                           {m.role === 'user' ? <User size={14} /> : <MascotAvatar size={26} />}
                         </div>
-                        <div
-                            className={`px-4 py-2 rounded-2xl text-sm whitespace-pre-wrap ${m.role === 'user'
-                                ? 'bg-indigo-600 text-white rounded-tr-none'
-                                : 'bg-white border border-amber-100 text-gray-800 shadow-sm rounded-tl-none'
-                            }`}
-                        >
-                          {m.role === 'assistant' ? formatAssistantContent(m.content) : m.content}
-                        </div>
+                        {m.role === 'assistant' ? (
+                          <div className="flex flex-col items-start gap-1 min-w-0">
+                            <div className="px-4 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words bg-white border border-amber-100 text-gray-800 shadow-sm rounded-tl-none">
+                              {formatAssistantContent(m.content)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="px-4 py-2 rounded-2xl text-sm whitespace-pre-wrap break-words bg-indigo-600 text-white rounded-tr-none">
+                            {m.content}
+                          </div>
+                        )}
                       </div>
                     </div>
                 ))}

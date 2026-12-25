@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 
 type EventWithRegistrations = Prisma.EventGetPayload<{
   include: {
-    _count: { select: { registrations: true } };
+    _count: { select: { registrations: true; teams: true } };
     registrations: {
       select: {
         teamId: true;
@@ -63,7 +63,8 @@ export function EventsTable({ events, selectedYear, q }: EventsTableProps) {
                 (sum, registration) => sum + (registration.teamId ? 1 : registration.teamSize || 1),
                 0
               );
-              const teamCount = event._count.registrations;
+              const registrationCount = event._count.registrations;
+              const teamCount = event.participationMode === "TEAM" ? event._count.teams : 0;
               const participantRatio = event.maxParticipants
                 ? Math.min((participantCount / event.maxParticipants) * 100, 100)
                 : 0;
@@ -86,7 +87,7 @@ export function EventsTable({ events, selectedYear, q }: EventsTableProps) {
                       ? ` (${event.teamMinSize ?? "?"}-${event.teamMaxSize ?? "?"})`
                       : ""}
                   </td>
-                  <td className="px-4 py-3 text-gray-900 font-semibold">{teamCount}</td>
+                  <td className="px-4 py-3 text-gray-900 font-semibold">{registrationCount}</td>
                   <td className="px-4 py-3 min-w-[240px]">
                     <div className="space-y-2 text-xs text-gray-700">
                       <div>

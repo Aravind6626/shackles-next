@@ -45,38 +45,15 @@ export default function EventAttendanceScanner({
   const [scannerEnabled, setScannerEnabled] = useState(true)
 
   const handleScan = async (result: any) => {
-    if (!result || scannerRef.current) return
+    const raw = result?.[0]?.rawValue?.trim();
+    if (!raw || scannerRef.current) return
 
     scannerRef.current = true
     setScannerEnabled(false)
 
     try {
-      let decoded: any
-      try {
-        const raw = result[0].rawValue.trim()
-        let base64 = raw.replace(/-/g, '+').replace(/_/g, '/')
-        while (base64.length % 4) {
-          base64 += '='
-        }
-        decoded = JSON.parse(atob(base64))
-      } catch (e) {
-        setMessage({ type: 'error', text: 'INVALID QR PAYLOAD' })
-        scannerRef.current = false
-        setTimeout(() => setScannerEnabled(true), 2000)
-        return
-      }
-
-      if (decoded.type !== 'USER') {
-        setMessage({ type: 'error', text: 'INVALID ENTITY TYPE' })
-        scannerRef.current = false
-        setTimeout(() => setScannerEnabled(true), 2000)
-        return
-      }
-
-      const shacklesId = decoded.sid
-
       setLoading(true)
-      const data = await checkRegistrationStatus({ shacklesId, eventId })
+      const data = await checkRegistrationStatus({ qrData: raw, eventId })
 
       if (!data.success) {
         setMessage({ type: 'error', text: data.error || 'REGISTRATION CHECK FAILED' })
@@ -88,7 +65,7 @@ export default function EventAttendanceScanner({
       setParticipant(data.participant || null)
       setEvent(data.event || null)
       setRegistered(data.registered ?? null)
-      setQrData(result[0].rawValue)
+      setQrData(raw)
       setScannedToday((prev) => prev + 1)
       setMessage(null)
     } catch (error) {
@@ -257,9 +234,20 @@ export default function EventAttendanceScanner({
                    {scannerEnabled ? (
                       <Scanner
                         onScan={handleScan}
-                        onError={(error) => console.error(error)}
+                        onError={(error) => {
+                          console.error('QR Scanner error:', error)
+                          setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Camera/scanner error' })
+                        }}
+                        formats={['qr_code']}
+                        scanDelay={300}
+                        allowMultiple={false}
+                        sound={false}
                         constraints={{ facingMode: 'environment' }}
                         components={{ finder: true }}
+                        styles={{
+                          container: { width: '100%', height: '100%' },
+                          video: { width: '100%', height: '100%', objectFit: 'cover' },
+                        }}
                       />
                    ) : (
                       <div className="flex flex-col items-center gap-4">

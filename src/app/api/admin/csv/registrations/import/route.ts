@@ -2,11 +2,16 @@ import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
-import { csvHeaderMap, parseCsv, readCsvField } from "@/lib/csv";
+import { csvHeaderMap, parseCsv, readCsvField, MAX_CSV_FILE_BYTES, validateCsvLimits } from "@/lib/csv";
 import { logAdminAudit } from "@/lib/admin-audit";
 import { getActiveYear } from "@/lib/edition";
 import { revalidatePublicEvents } from "@/lib/cached-queries";
 import { createRateLimiter } from "@/lib/rate-limit";
+import {
+  MULTIPART_OVERHEAD_BYTES,
+  exceedsContentLength,
+  payloadTooLargeResponse,
+} from "@/lib/request-guards";
 import { normalizeTeamName } from "@/server/services/team-registration.service";
 import { EventParticipationMode, type Prisma } from "@prisma/client";
 
@@ -282,6 +287,10 @@ export async function POST(request: Request) {
     return Response.json({ error: "Rate limit exceeded. Please try again later." }, { status: 429 });
   }
 
+  if (exceedsContentLength(request, MAX_CSV_FILE_BYTES + MULTIPART_OVERHEAD_BYTES)) {
+    return payloadTooLargeResponse("CSV file is too large (maximum 2MB).");
+  }
+
   const formData = await request.formData();
   const file = formData.get("file");
   const dryRun = String(formData.get("dryRun") || "").toLowerCase() === "true";
@@ -290,8 +299,19 @@ export async function POST(request: Request) {
     return Response.json({ error: "CSV file is required." }, { status: 400 });
   }
 
+  if (file.size === 0 || file.size > MAX_CSV_FILE_BYTES) {
+    return Response.json(
+      { error: "CSV file must be non-empty and no larger than 2MB." },
+      { status: file.size > MAX_CSV_FILE_BYTES ? 413 : 400 }
+    );
+  }
+
   const content = await file.text();
   const rows = parseCsv(content);
+  const limitError = validateCsvLimits(rows);
+  if (limitError) {
+    return Response.json({ error: limitError }, { status: 400 });
+  }
   if (rows.length < 2) {
     return Response.json({ error: "CSV has no data rows." }, { status: 400 });
   }

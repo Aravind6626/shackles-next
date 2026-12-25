@@ -1,11 +1,16 @@
 import { NextResponse } from "next/server";
 import { safeLogError } from "@/lib/safe-log";
+import { getSession } from "@/lib/session";
 import { createRateLimiter, getClientIdentifier, rateLimitPresets } from "@/lib/rate-limit";
-import { auth } from "@/auth";
 import {
   InvalidProofFileError,
+  MAX_PAYMENT_PROOF_BYTES,
   validateAndStorePaymentProof,
 } from "@/lib/payment-proof-upload";
+import {
+  MULTIPART_OVERHEAD_BYTES,
+  exceedsContentLength,
+} from "@/lib/request-guards";
 import { getPaymentProofSignedUrl } from "@/lib/storage/signed-urls";
 
 const paymentProofRateLimiter = createRateLimiter({
@@ -14,21 +19,22 @@ const paymentProofRateLimiter = createRateLimiter({
 });
 
 export async function GET() {
-  return NextResponse.json({
-    ok: true,
-    message: "payment-proof upload API is running. Use POST multipart/form-data with field name 'file'.",
-  });
+  return NextResponse.json({ ok: true });
 }
 
 export async function POST(request: Request) {
   try {
-    const session = await auth();
-    if (!session?.user) {
+    const session = await getSession();
+    if (!session?.userId) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
-    const clientKey = `payment-proof:${getClientIdentifier(request)}`;
-    const rateLimitResult = await paymentProofRateLimiter.limit(clientKey);
+    const clientIp = getClientIdentifier(request);
+    const [ipLimitResult, userLimitResult] = await Promise.all([
+      paymentProofRateLimiter.limit(`ip:${clientIp}`),
+      paymentProofRateLimiter.limit(`user:${session.userId}`),
+    ]);
+    const rateLimitResult = !ipLimitResult.success ? ipLimitResult : userLimitResult;
     if (!rateLimitResult.success) {
       const retryAfterSeconds = Math.max(1, Math.ceil((rateLimitResult.reset - Date.now()) / 1000));
       return NextResponse.json(
@@ -42,6 +48,13 @@ export async function POST(request: Request) {
             "retry-after": String(retryAfterSeconds),
           },
         }
+      );
+    }
+
+    if (exceedsContentLength(request, MAX_PAYMENT_PROOF_BYTES + MULTIPART_OVERHEAD_BYTES)) {
+      return NextResponse.json(
+        { error: "Payment proof file is too large (max 4MB)." },
+        { status: 413 }
       );
     }
 

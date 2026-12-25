@@ -1,3 +1,7 @@
+export const MAX_CSV_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_CSV_DATA_ROWS = 2000;
+export const MAX_CSV_FIELD_LENGTH = 5000;
+
 export function parseCsv(content: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -50,12 +54,24 @@ export function parseCsv(content: string): string[][] {
   return rows;
 }
 
+export function validateCsvLimits(rows: string[][]): string | null {
+  if (rows.length > MAX_CSV_DATA_ROWS + 1) {
+    return `CSV has too many rows (maximum ${MAX_CSV_DATA_ROWS} data rows).`;
+  }
+  for (const row of rows) {
+    if (row.some((field) => field.length > MAX_CSV_FIELD_LENGTH)) {
+      return `CSV contains a field longer than ${MAX_CSV_FIELD_LENGTH} characters.`;
+    }
+  }
+  return null;
+}
+
 export function stringifyCsvRow(values: Array<string | number | boolean | null | undefined>) {
   return values
     .map((value) => {
       let normalized = value == null ? "" : String(value);
-      // Prevent CSV Injection (Formula Injection)
-      if (/^[=+\-@\t\r]/.test(normalized)) {
+      // Prevent CSV Injection (Formula Injection), including leading whitespace.
+      if (/^[\t\r ]*[=+\-@]/.test(normalized) || /^[\t\r]/.test(normalized)) {
         normalized = "'" + normalized;
       }
       if (/[",\n\r]/.test(normalized)) {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useTransition } from "react";
-import { deleteTeam, deleteTeamMember, lockTeamByAdmin } from "@/server/actions/event-logistics";
+import { deleteTeam, deleteTeamMember, lockTeamByAdmin, unlockTeamByAdmin } from "@/server/actions/event-logistics";
 
 type TeamDeleteFormProps = {
   teamId: string;
@@ -108,6 +108,42 @@ export function LockTeamButton({ teamId, teamName, eventId }: LockTeamButtonProp
       className="relative z-10 rounded-sm border border-emerald-300 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 cursor-pointer"
     >
       {isPending ? "Locking..." : "Lock Team"}
+    </button>
+  );
+}
+
+type UnlockTeamButtonProps = {
+  teamId: string;
+  teamName: string;
+  eventId: string;
+};
+
+export function UnlockTeamButton({ teamId, teamName, eventId }: UnlockTeamButtonProps) {
+  const [isPending, startTransition] = useTransition();
+
+  const handleUnlock = () => {
+    const ok = window.confirm(`Unlock team "${teamName}"? This will reopen the team with a fresh join code so members can be added or changed.`);
+    if (!ok) return;
+
+    startTransition(async () => {
+      const result = await unlockTeamByAdmin({ teamId, eventId });
+      if (result.success) {
+        window.location.reload();
+      } else {
+        alert(result.error || "Failed to unlock team");
+      }
+    });
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleUnlock}
+      disabled={isPending}
+      style={{ pointerEvents: 'auto' }}
+      className="relative z-10 rounded-sm border border-amber-300 px-2 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-50 disabled:opacity-50 cursor-pointer"
+    >
+      {isPending ? "Unlocking..." : "Unlock Team"}
     </button>
   );
 }

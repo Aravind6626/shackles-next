@@ -4,11 +4,18 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { getStorageProvider, shouldUseR2, shouldUseLocal } from "@/lib/storage-provider";
-import { uploadToR2 } from "@/lib/r2";
+import { deleteFromR2, uploadToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/auth";
+import { getSession } from "@/lib/session";
 import { createRateLimiter, getClientIdentifier } from "@/lib/rate-limit";
 import { buildPaperSubmissionPath } from "@/lib/paper-submission-path";
+import {
+  MULTIPART_OVERHEAD_BYTES,
+  exceedsContentLength,
+  payloadTooLargeResponse,
+} from "@/lib/request-guards";
+
+const MAX_PAPER_UPLOAD_BYTES = 30 * 1024 * 1024; // 30 MB
 
 const paperUploadRateLimiter = createRateLimiter({
   maxRequests: 5,
@@ -26,6 +33,35 @@ const MIME_TYPES: Record<AllowedExt, string> = {
   ppt: "application/vnd.ms-powerpoint",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
+
+async function deleteStoredPaperSubmissionFileBestEffort(reference: string) {
+  try {
+    const localPrefix = "/api/files/paper-submission/";
+    if (reference.startsWith(localPrefix)) {
+      const relative = reference.slice(localPrefix.length);
+      const segments = relative.split("/");
+      if (
+        !relative ||
+        segments.some(
+          (segment) => !segment || segment === "." || segment === ".." || segment.includes("\\")
+        )
+      ) {
+        return;
+      }
+      const root = path.resolve(process.cwd(), "storage", "uploads", "paper-submissions");
+      const target = path.resolve(root, ...segments);
+      if (!target.startsWith(root + path.sep)) return;
+      await fs.unlink(target);
+      return;
+    }
+
+    if (reference.startsWith("paper-submissions/")) {
+      await deleteFromR2(reference);
+    }
+  } catch {
+    // Best-effort cleanup only; never fail the upload response for cleanup.
+  }
+}
 
 function detectExtensionFromFilename(fileName: string): AllowedExt | null {
   const ext = fileName.toLowerCase().split(".").pop() || "";
@@ -56,15 +92,22 @@ function matchesDocumentMagicBytes(buffer: Buffer, ext: AllowedExt): boolean {
 
 export async function POST(request: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const session = await getSession();
+    if (!session?.userId) {
       return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     }
 
     const identifier = getClientIdentifier(request);
-    const { success } = await paperUploadRateLimiter.limit(`${session.user.id}:${identifier}`);
-    if (!success) {
+    const [ipLimit, userLimit] = await Promise.all([
+      paperUploadRateLimiter.limit(`ip:${identifier}`),
+      paperUploadRateLimiter.limit(`user:${session.userId}`),
+    ]);
+    if (!ipLimit.success || !userLimit.success) {
       return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
+    }
+
+    if (exceedsContentLength(request, MAX_PAPER_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES)) {
+      return payloadTooLargeResponse("Uploaded document is too large (max 30MB).");
     }
 
     const formData = await request.formData();
@@ -85,7 +128,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid type. Must be 'abstract' or 'presentation'." }, { status: 400 });
     }
 
-    const maxLimit = fileType === "abstract" ? 10 * 1024 * 1024 : 30 * 1024 * 1024;
+    const maxLimit = fileType === "abstract" ? 10 * 1024 * 1024 : MAX_PAPER_UPLOAD_BYTES;
     if (file.size === 0 || file.size > maxLimit) {
       return NextResponse.json(
         { error: `File size must be between 1 byte and ${fileType === "abstract" ? "10MB" : "30MB"}.` },
@@ -125,7 +168,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid event or event doesn't require document submission." }, { status: 400 });
     }
 
-    if (team.leaderUserId !== session.user.id) {
+    if (team.leaderUserId !== session.userId) {
       return NextResponse.json({ error: "Only the team leader is authorized to upload files." }, { status: 403 });
     }
 
@@ -181,28 +224,42 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Unsupported storage provider configuration." }, { status: 500 });
     }
 
-    if (fileType === "abstract") {
-      await prisma.paperSubmission.upsert({
-        where: { teamId: strTeamId },
-        update: {
-          abstractUrl: storedReference,
-          abstractSubmittedAt: new Date(),
-        },
-        create: {
-          teamId: strTeamId,
-          eventId: strEventId,
-          abstractUrl: storedReference,
-          abstractSubmittedAt: new Date(),
-        },
-      });
-    } else {
-      await prisma.paperSubmission.update({
-        where: { teamId: strTeamId },
-        data: {
-          presentationUrl: storedReference,
-          presentationSubmittedAt: new Date(),
-        },
-      });
+    const previousReference =
+      fileType === "abstract"
+        ? team.paperSubmission?.abstractUrl ?? null
+        : team.paperSubmission?.presentationUrl ?? null;
+
+    try {
+      if (fileType === "abstract") {
+        await prisma.paperSubmission.upsert({
+          where: { teamId: strTeamId },
+          update: {
+            abstractUrl: storedReference,
+            abstractSubmittedAt: new Date(),
+          },
+          create: {
+            teamId: strTeamId,
+            eventId: strEventId,
+            abstractUrl: storedReference,
+            abstractSubmittedAt: new Date(),
+          },
+        });
+      } else {
+        await prisma.paperSubmission.update({
+          where: { teamId: strTeamId },
+          data: {
+            presentationUrl: storedReference,
+            presentationSubmittedAt: new Date(),
+          },
+        });
+      }
+    } catch (dbError) {
+      await deleteStoredPaperSubmissionFileBestEffort(storedReference);
+      throw dbError;
+    }
+
+    if (previousReference && previousReference !== storedReference) {
+      await deleteStoredPaperSubmissionFileBestEffort(previousReference);
     }
 
     revalidatePath("/userDashboard");

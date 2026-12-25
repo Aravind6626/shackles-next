@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/session";
+import { getSession, checkEventStaff } from "@/lib/session";
 import { stringifyCsvRow } from "@/lib/csv";
 import { logAdminAudit } from "@/lib/admin-audit";
 import { createRateLimiter } from "@/lib/rate-limit";
@@ -63,6 +63,13 @@ export async function GET(request: Request) {
 
   if (!event) {
     return new Response("Event not found", { status: 404 });
+  }
+
+  if (admin.role !== "ADMIN") {
+    const staffAccess = await checkEventStaff(event.id);
+    if (!staffAccess.allowed) {
+      return new Response("Forbidden", { status: 403 });
+    }
   }
 
   const registrations = await prisma.eventRegistration.findMany({

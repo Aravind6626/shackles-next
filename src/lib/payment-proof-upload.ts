@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { getStorageProvider, shouldUseR2, shouldUseLocal } from "@/lib/storage-provider";
-import { uploadToR2 } from "@/lib/r2";
+import { deleteFromR2, uploadToR2 } from "@/lib/r2";
 
 export const MAX_PAYMENT_PROOF_BYTES = 4 * 1024 * 1024; // 4 MB
 
@@ -112,9 +112,16 @@ export async function validateAndStorePaymentProof(file: File): Promise<{
 /**
  * Deletes a stored payment proof if a subsequent DB write fails (best-effort rollback).
  */
-export async function deleteLocalPaymentProofBestEffort(proofPath: string) {
+export async function deleteStoredPaymentProofBestEffort(proofPath: string) {
   try {
     const storageProvider = getStorageProvider();
+
+    if (shouldUseR2(storageProvider)) {
+      if (!proofPath.startsWith("payment-proofs/")) return;
+      await deleteFromR2(proofPath);
+      return;
+    }
+
     if (!shouldUseLocal(storageProvider)) return;
     const stripped = proofPath.replace(/^payment-proofs\//, "");
     const segments = stripped.split("/");

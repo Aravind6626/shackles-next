@@ -1,10 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { createMarkingCriteria } from '@/server/actions/marking'
+import { Plus, Trash2 } from 'lucide-react'
+import { getEventRubric, saveEventRubric, type RubricCriterion } from '@/server/actions/marking'
 
 interface ScoringSetupProps {
   eventId: string
@@ -12,248 +12,181 @@ interface ScoringSetupProps {
   onSaved?: () => void
 }
 
-interface Component {
-  uid: string
-  id?: string
-  name: string
-  description?: string
-  weightPercentage: number
-  maxMarksForComponent: number
-  order: number
-}
+const DEFAULT_CRITERIA: RubricCriterion[] = [
+  { id: 'c1', name: 'Innovation', maxMarks: 30 },
+  { id: 'c2', name: 'Execution', maxMarks: 40 },
+  { id: 'c3', name: 'Presentation', maxMarks: 30 },
+]
 
 export function ScoringSetup({ eventId, eventName, onSaved }: ScoringSetupProps) {
-  const [loading, setLoading] = useState(false)
-  const [criteria, setCriteria] = useState({
-    name: 'Default Marking Criteria',
-    description: '',
-    maxMarks: 100,
-    numberOfJudges: 3,
-  })
-  const [components, setComponents] = useState<Component[]>([
-  { uid: 'c0', name: 'Innovation', description: 'Originality and creativity', weightPercentage: 25, maxMarksForComponent: 25, order: 0 },
-  { uid: 'c1', name: 'Presentation', description: 'Clarity and organization', weightPercentage: 25, maxMarksForComponent: 25, order: 1 },
-  { uid: 'c2', name: 'Implementation', description: 'Feasibility and execution', weightPercentage: 25, maxMarksForComponent: 25, order: 2 },
-  { uid: 'c3', name: 'Impact', description: 'Relevance and significance', weightPercentage: 25, maxMarksForComponent: 25, order: 3 },
-])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [title, setTitle] = useState(`${eventName} Scoring`)
+  const [numberOfJudges, setNumberOfJudges] = useState(1)
+  const [criteria, setCriteria] = useState<RubricCriterion[]>(DEFAULT_CRITERIA)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
-  const totalWeight = components.reduce((sum, c) => sum + c.weightPercentage, 0)
-
-  const handleAddComponent = () => {
-    const newComponent: Component = {
-      uid: `c${Date.now()}`,
-      name: 'New Component',
-      weightPercentage: 0,
-      maxMarksForComponent: 10,
-      order: Math.max(...components.map(c => c.order), -1) + 1,
+  useEffect(() => {
+    let active = true
+    async function load() {
+      setLoading(true)
+      const res = await getEventRubric(eventId)
+      if (!active) return
+      if (res.success && res.rubric) {
+        setTitle(res.rubric.title)
+        setNumberOfJudges(res.rubric.numberOfJudges)
+        setCriteria(res.rubric.criteria.length > 0 ? res.rubric.criteria : DEFAULT_CRITERIA)
+      }
+      setLoading(false)
     }
-    setComponents([...components, newComponent])
+    void load()
+    return () => {
+      active = false
+    }
+  }, [eventId])
+
+  const totalMaxMarks = criteria.reduce((sum, c) => sum + (Number(c.maxMarks) || 0), 0)
+
+  const handleAdd = () => {
+    setCriteria((prev) => [
+      ...prev,
+      { id: `c_${Date.now()}`, name: '', maxMarks: 10 },
+    ])
   }
 
-  const handleRemoveComponent = (uid: string) => {
-  setComponents(components.filter(c => c.uid !== uid))
-}
-  
-  const handleComponentChange = (uid: string, field: string, value: any) => {
-  setComponents(components.map(c => c.uid === uid ? { ...c, [field]: value } : c))
+  const handleRemove = (id: string) => {
+    setCriteria((prev) => prev.filter((c) => c.id !== id))
   }
 
-  const handleSubmit = async () => {
+  const handleChange = (id: string, field: 'name' | 'maxMarks', value: string | number) => {
+    setCriteria((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, [field]: value } : c))
+    )
+  }
+
+  const handleSave = async () => {
     setError('')
     setSuccess('')
 
-    // Validation
-    const sumOfComponentMax = components.reduce((s, c) => s + c.maxMarksForComponent, 0)
-    if (sumOfComponentMax !== criteria.maxMarks) {
-     setError(`Component max marks sum (${sumOfComponentMax}) must equal Total Max Marks (${criteria.maxMarks})`)
-     return
+    if (criteria.length === 0) {
+      setError('Add at least one scoring criterion.')
+      return
     }
-
-    if (totalWeight !== 100) {
-      setError(`Component weights must sum to 100% (currently ${totalWeight}%)`)
+    if (criteria.some((c) => !c.name.trim())) {
+      setError('Every criterion needs a name.')
+      return
+    }
+    if (criteria.some((c) => !Number.isFinite(c.maxMarks) || c.maxMarks < 1)) {
+      setError('Every criterion max marks must be at least 1.')
       return
     }
 
-    if (components.length === 0) {
-      setError('At least one component is required')
+    setSaving(true)
+    const res = await saveEventRubric({
+      eventId,
+      title: title.trim() || `${eventName} Scoring`,
+      numberOfJudges: Math.min(10, Math.max(1, Number(numberOfJudges) || 1)),
+      criteria: criteria.map((c) => ({
+        id: c.id,
+        name: c.name.trim(),
+        maxMarks: Math.round(Number(c.maxMarks)),
+      })),
+    })
+    setSaving(false)
+
+    if (!res.success) {
+      setError(res.error || 'Failed to save scoring criteria.')
       return
     }
 
-    setLoading(true)
+    setSuccess('Scoring criteria saved.')
+    onSaved?.()
+  }
 
-    try {
-      const response = await createMarkingCriteria({
-        eventId,
-        ...criteria,
-        components: components.map(({ uid, ...rest }) => rest),
-      })
-
-      if (!response.success) {
-        setError(response.error || 'Failed to create criteria')
-        return
-      }
-
-      setSuccess(response.message || 'Criteria created')
-      onSaved?.()
-    } catch (err) {
-      setError('Network error')
-      console.error(err)
-    } finally {
-      setLoading(false)
-    }
+  if (loading) {
+    return <p className="py-8 text-center text-sm text-gray-500">Loading criteria...</p>
   }
 
   return (
-    <div className="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Marking Criteria for {eventName}</CardTitle>
-          <CardDescription>
-            Set up scoring criteria and components for judging
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          {/* Criteria Details */}
-          <div className="grid gap-4">
-            <div>
-              <label className="text-sm font-medium">Criteria Name</label>
+    <div className="space-y-5">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="sm:col-span-2">
+          <label htmlFor="rubric-title" className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">
+            Rubric Title
+          </label>
+          <Input
+            id="rubric-title"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="e.g. Finals Judging Rubric"
+          />
+        </div>
+        <div>
+          <label htmlFor="rubric-judges" className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">
+            Number of Judges
+          </label>
+          <Input
+            id="rubric-judges"
+            type="number"
+            min={1}
+            max={10}
+            value={numberOfJudges}
+            onChange={(e) => setNumberOfJudges(Math.min(10, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+          />
+        </div>
+      </div>
+
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Criteria</p>
+          <span className="rounded-full bg-gray-900 px-3 py-0.5 text-xs font-bold text-white">
+            Total: {totalMaxMarks} marks
+          </span>
+        </div>
+
+        {criteria.map((c) => (
+          <div key={c.id} className="flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 p-2.5">
+            <Input
+              value={c.name}
+              onChange={(e) => handleChange(c.id, 'name', e.target.value)}
+              placeholder="Criterion name (e.g. Innovation)"
+              className="flex-1 bg-white"
+            />
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="text-xs text-gray-500">Max</span>
               <Input
-                value={criteria.name}
-                onChange={e => setCriteria({ ...criteria, name: e.target.value })}
-                placeholder="e.g., Innovation Challenge Scoring"
+                type="number"
+                min={1}
+                max={10000}
+                value={c.maxMarks}
+                onChange={(e) => handleChange(c.id, 'maxMarks', parseInt(e.target.value, 10) || 0)}
+                className="w-20 bg-white text-right"
               />
             </div>
-            <div>
-              <label className="text-sm font-medium">Description</label>
-              <Input
-                value={criteria.description}
-                onChange={e => setCriteria({ ...criteria, description: e.target.value })}
-                placeholder="Optional description"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="text-sm font-medium">Max Total Marks</label>
-                <Input
-                  type="number"
-                  value={criteria.maxMarks}
-                  onChange={e => setCriteria({ ...criteria, maxMarks: parseInt(e.target.value) || 0 })}
-                  min={1}
-                />
-              </div>
-              <div>
-                <label className="text-sm font-medium">Number of Judges</label>
-                <Input
-                  type="number"
-                  value={criteria.numberOfJudges}
-                  onChange={e => setCriteria({ ...criteria, numberOfJudges: parseInt(e.target.value) || 0 })}
-                  min={1}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Components */}
-          <div className="border-t pt-4">
-            <h3 className="font-semibold mb-4">Scoring Components</h3>
-            <div className="space-y-4">
-              {components.map((comp, idx) => (
-                <Card key={comp.uid} className="bg-slate-50">
-                  <CardContent className="pt-4">
-                    <div className="grid gap-3">
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="text-xs font-medium">Name</label>
-                          <Input
-                            value={comp.name}
-                            onChange={e => handleComponentChange(comp.uid, 'name', e.target.value)}
-                            placeholder="Component name"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-xs font-medium">Order</label>
-                          <Input
-                            type="number"
-                            value={comp.order}
-                            onChange={e => handleComponentChange(comp.uid, 'order', parseInt(e.target.value) || 0)}
-                            min={0}
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label className="text-xs font-medium">Description</label>
-                        <Input
-                          value={comp.description || ''}
-                          onChange={e => handleComponentChange(comp.uid, 'description', e.target.value)}
-                          placeholder="What does this component measure?"
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="text-xs font-medium">Weight %</label>
-                          <Input
-                            type="number"
-                            value={comp.weightPercentage}
-                            onChange={e => handleComponentChange(comp.uid, 'weightPercentage', parseFloat(e.target.value) || 0)}
-                            min={0}
-                            max={100}
-                            step={0.01}
-                          />
-                        </div>
-                        <div>
-                          <label className="text-xs font-medium">Max Marks</label>
-                          <Input
-                            type="number"
-                            value={comp.maxMarksForComponent}
-                            onChange={e => handleComponentChange(comp.uid, 'maxMarksForComponent', parseInt(e.target.value) || 0)}
-                            min={1}
-                          />
-                        </div>
-                      </div>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => handleRemoveComponent(comp.uid)}
-                      >
-                        Remove Component
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-
-            <Button
-              variant="outline"
-              onClick={handleAddComponent}
-              className="w-full mt-4"
+            <button
+              type="button"
+              onClick={() => handleRemove(c.id)}
+              disabled={criteria.length === 1}
+              aria-label="Remove criterion"
+              className="cursor-pointer rounded-md p-2 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
             >
-              + Add Component
-            </Button>
-
-            <div className={`mt-4 p-3 rounded text-sm ${
-              totalWeight === 100 ? 'bg-green-50 text-green-700' : 'bg-yellow-50 text-yellow-700'
-            }`}>
-              Total Weight: {totalWeight.toFixed(2)}% (must be 100%)
-            </div>
+              <Trash2 size={16} />
+            </button>
           </div>
+        ))}
 
-          {/* Messages */}
-          {error && <div className="bg-red-50 text-red-700 p-3 rounded text-sm">{error}</div>}
-          {success && <div className="bg-green-50 text-green-700 p-3 rounded text-sm">{success}</div>}
+        <Button type="button" variant="outline" onClick={handleAdd} className="w-full cursor-pointer">
+          <Plus size={16} className="mr-1.5" /> Add Criterion
+        </Button>
+      </div>
 
-          {/* Submit */}
-          <Button
-            onClick={handleSubmit}
-            disabled={loading || totalWeight !== 100 || components.length === 0}
-            className="w-full"
-          >
-            {loading ? 'Creating Criteria...' : 'Create Marking Criteria'}
-          </Button>
-        </CardContent>
-      </Card>
+      {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+      {success && <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{success}</p>}
+
+      <Button type="button" onClick={handleSave} disabled={saving} className="w-full cursor-pointer">
+        {saving ? 'Saving...' : 'Save Scoring Criteria'}
+      </Button>
     </div>
   )
 }

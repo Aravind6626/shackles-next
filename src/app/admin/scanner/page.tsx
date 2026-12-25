@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
-import { getSession } from '@/lib/session'
+import { getSession, requireEventStaff } from '@/lib/session'
+import { getActiveYear } from '@/lib/edition'
 import { prisma } from '@/lib/prisma'
 import ScannerWidget from '@/components/features/ScannerWidget'
 import EventAttendanceScanner from '@/components/features/EventAttendanceScanner'
@@ -26,8 +27,13 @@ export default async function AdminScannerPage(props: {
 
   // If eventId is provided, render event-specific scanner
   if (eventId) {
+    // Non-admin staff must be assigned to this active-year event with scanning permission.
+    if (currentUser.role !== 'ADMIN') {
+      await requireEventStaff(eventId, 'SCAN_ATTENDANCE');
+    }
+
     const event = await prisma.event.findUnique({
-      where: { id: eventId },
+      where: { id: eventId, year: getActiveYear(), isActive: true },
       select: { id: true, name: true, type: true, teamMinSize: true, teamMaxSize: true },
     })
 

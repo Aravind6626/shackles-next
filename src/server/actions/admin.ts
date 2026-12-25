@@ -136,6 +136,8 @@ export async function verifyUserPayment(
                 qrImageUrl: null,
                 qrPath: null,
                 qrTokenExpiry,
+                // Privilege change invalidates any pre-existing session tokens.
+                sessionVersion: { increment: 1 },
               },
             });
 

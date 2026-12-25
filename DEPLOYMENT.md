@@ -8,11 +8,12 @@ Deployed on **Vercel** with **Supabase PostgreSQL (+ `pgvector`)**, **Cloudflare
 3. Copy both connection strings:
    - **Transaction pooler** → `DATABASE_URL` (append `?pgbouncer=true`).
    - **Direct connection** → `DIRECT_DATABASE_URL`.
-4. Run migrations and initialize the RAG table from your machine (or CI):
+4. Run migrations and initialize the RAG schema (or use `npm run db:setup:prod`):
    ```bash
    npx prisma migrate deploy
-   psql "$DIRECT_DATABASE_URL" -f prisma/sql/rag_init.sql
+   npm run rag:init
    ```
+   Both steps are idempotent and are also executed automatically by production Vercel builds via `scripts/vercel-prepare-db.mjs`, so production never serves the app against a database missing the RAG tables/columns. Preview and development deployments skip this step so they cannot mutate the production database.
 
 ## 2. Cloudflare R2 Setup
 1. Create an R2 bucket in Cloudflare Dashboard.
@@ -37,4 +38,4 @@ Deployed on **Vercel** with **Supabase PostgreSQL (+ `pgvector`)**, **Cloudflare
    - `RESEND_API_KEY` & `RESEND_FROM_EMAIL` (optional `SMTP_*` fallback)
    - `GEMINI_API_KEY`
    - `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_DSN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_AUTH_TOKEN` *(optional)*
-3. Deploy — `vercel.json` runs `npx prisma generate && next build`.
+3. Deploy - `vercel.json` runs `npx prisma generate`, applies database migrations and the RAG schema during production builds only, and then runs `next build`.

@@ -1,13 +1,14 @@
 'use server'
 
+import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { hash } from 'bcryptjs'
 import { BCRYPT_ROUNDS } from '@/lib/crypto-config'
 import { prisma } from '@/lib/prisma'
 import { Role, StaffRole } from '@prisma/client'
+import { getActiveYear } from '@/lib/edition'
 import { logAdminAudit } from '@/lib/admin-audit'
 import { executeSafeAction } from '@/lib/safe-action'
-import { Permission } from '@/lib/permissions'
 
 import { indianPhoneSchema } from '@/lib/validation/phone'
 
@@ -34,6 +35,16 @@ const RemoveStaffFromEventSchema = z.object({
   userId: z.string().cuid('Invalid user ID'),
   eventId: z.string().cuid('Invalid event ID'),
 })
+
+const DeleteStaffUserSchema = z.object({
+  userId: z.string().cuid('Invalid user ID'),
+})
+
+function revalidateVolunteerPaths() {
+  revalidatePath('/admin/staff-management')
+  revalidatePath('/staff/volunteerDashboard')
+  revalidatePath('/staff/coordinatorDashboard')
+}
 
 // ===== Staff Creation =====
 
@@ -67,32 +78,35 @@ export async function createStaffUser(input: z.infer<typeof CreateStaffUserSchem
         lastName,
         phone,
         role: role as Role,
-        // Required fields (use defaults for staff accounts)
-        collegeName: 'Staff',
+        // Required fields (use defaults for volunteer/coordinator accounts)
+        collegeName: 'Volunteer',
         collegeLoc: 'Event',
         department: 'Operations',
-        yearOfStudy: 'Staff',
+        yearOfStudy: 'Volunteer',
       },
       select: {
         id: true,
         email: true,
         firstName: true,
         lastName: true,
+        phone: true,
         role: true,
       },
     })
 
     // Log audit
     await logAdminAudit({
-      action: 'CREATE_STAFF_USER',
+      action: 'CREATE_VOLUNTEER_USER',
       target: staffUser.id,
       details: { message: `Created ${role} user: ${email}` },
       actorId: session.userId,
     })
 
+    revalidateVolunteerPaths()
+
     return {
       staff: staffUser,
-      message: `${role} account created successfully`,
+      message: `${role === 'VOLUNTEER' ? 'Volunteer' : 'Coordinator'} account created successfully`,
     }
   })
 }
@@ -163,11 +177,13 @@ export async function assignStaffToEvent(input: z.infer<typeof AssignStaffToEven
 
     // Log audit
     await logAdminAudit({
-      action: 'ASSIGN_STAFF_TO_EVENT',
+      action: 'ASSIGN_VOLUNTEER_TO_EVENT',
       target: assignment.id,
       details: { message: `Assigned ${user.email} as ${staffRole} to event ${event.name}` },
       actorId: session.userId,
     })
+
+    revalidateVolunteerPaths()
 
     return {
       assignment: {
@@ -209,14 +225,60 @@ export async function removeStaffFromEvent(input: z.infer<typeof RemoveStaffFrom
 
     // Log audit
     await logAdminAudit({
-      action: 'REMOVE_STAFF_FROM_EVENT',
+      action: 'REMOVE_VOLUNTEER_FROM_EVENT',
       target: userId,
       details: { message: `Removed ${assignment.user.email} from event: ${assignment.event.name}` },
       actorId: session.userId,
     })
 
+    revalidateVolunteerPaths()
+
     return {
       message: `${assignment.user.email} removed from ${assignment.event.name}`,
+    }
+  })
+}
+
+// ===== Delete Volunteer/Coordinator Account =====
+
+export async function deleteStaffUser(input: z.infer<typeof DeleteStaffUserSchema>) {
+  return executeSafeAction({ roles: [Role.ADMIN] }, async (session) => {
+    const { userId } = DeleteStaffUserSchema.parse(input)
+
+    if (userId === session.userId) {
+      throw new Error('Cannot delete your own admin account')
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, role: true },
+    })
+
+    if (!user) {
+      throw new Error('Volunteer account not found')
+    }
+
+    if (user.role !== 'COORDINATOR' && user.role !== 'VOLUNTEER') {
+      throw new Error('Only volunteer or coordinator accounts can be deleted here')
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.eventStaffAssignment.deleteMany({ where: { userId } })
+      await tx.session.deleteMany({ where: { userId } })
+      await tx.user.delete({ where: { id: userId } })
+    })
+
+    await logAdminAudit({
+      action: 'DELETE_VOLUNTEER_USER',
+      target: userId,
+      details: { message: `Deleted ${user.role} account: ${user.email}` },
+      actorId: session.userId,
+    })
+
+    revalidateVolunteerPaths()
+
+    return {
+      message: `${user.email} deleted successfully`,
     }
   })
 }
@@ -234,6 +296,7 @@ export async function listStaffUsers() {
         email: true,
         firstName: true,
         lastName: true,
+        phone: true,
         role: true,
         createdAt: true,
         staffAssignments: {
@@ -250,9 +313,11 @@ export async function listStaffUsers() {
 }
 
 export async function listAvailableEvents() {
-  return executeSafeAction({ roles: [Role.ADMIN] }, async (session) => {
+  return executeSafeAction({ roles: [Role.ADMIN] }, async () => {
+    const activeYear = getActiveYear()
     const events = await prisma.event.findMany({
       where: {
+        year: activeYear,
         isActive: true,
       },
       select: {

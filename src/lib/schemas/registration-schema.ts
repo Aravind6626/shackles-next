@@ -19,7 +19,7 @@ export const registrationStep1Schema = z.object({
 
 export const registrationStep2Schema = z.object({
   registrationType: z.enum(['GENERAL', 'WORKSHOP', 'COMBO'], { message: 'Select a pass type' }),
-  amount: z.number().min(0).default(500),
+  amount: z.number().min(0).default(299),
   transactionId: z.string().min(4, 'Transaction ID must be at least 4 characters').default(''),
   proofUrl: z.string().optional().default(''),
   proofPath: z.string().optional().default(''),

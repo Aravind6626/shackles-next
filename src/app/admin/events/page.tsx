@@ -35,7 +35,7 @@ export default async function AdminEventsPage({ searchParams }: { searchParams?:
   const events = await prisma.event.findMany({
     where,
     include: {
-      _count: { select: { registrations: true } },
+      _count: { select: { registrations: true, teams: true } },
       registrations: {
         select: {
           teamId: true,

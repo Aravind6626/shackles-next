@@ -12,18 +12,53 @@ import { Permission, hasPermission } from '@/lib/permissions'
 
 export async function getSession() {
   const session = await auth()
-  if (!session?.user) {
+  if (!session?.user?.id) {
     return null
   }
 
+  // Never trust role/identity claims from a long-lived JWT alone. Re-read the
+  // authoritative user row and reject tokens issued before a credential reset
+  // or for a role that no longer matches the database.
+  const dbUser = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: {
+      id: true,
+      role: true,
+      firstName: true,
+      lastName: true,
+      email: true,
+      sessionVersion: true,
+    },
+  })
+
+  if (!dbUser) {
+    return null
+  }
+
+  const tokenVersion = typeof session.user.sessionVersion === 'number' ? session.user.sessionVersion : 0
+  if (tokenVersion !== dbUser.sessionVersion) {
+    return null
+  }
+
+  if (session.user.role !== dbUser.role) {
+    return null
+  }
+
+  const displayName = `${dbUser.firstName} ${dbUser.lastName}`.trim()
+
   // Convert Auth.js session to legacy format
-  const user = session.user
   return {
-    userId: user.id,
-    role: user.role || 'APPLICANT',
-    displayName: user.name,
-    email: user.email,
-    user,
+    userId: dbUser.id,
+    role: dbUser.role,
+    displayName,
+    email: dbUser.email,
+    user: {
+      ...session.user,
+      id: dbUser.id,
+      role: dbUser.role,
+      name: displayName,
+      email: dbUser.email,
+    },
   }
 }
 
@@ -286,8 +321,8 @@ export async function requireMarkSubmissionAccess(eventId: string) {
     return session
   }
 
-  // Only staff can submit in redirecting context
-  if (session.role !== 'COORDINATOR' && session.role !== 'VOLUNTEER') {
+  // Only COORDINATOR (and ADMIN, covered above) can submit marks
+  if (session.role !== 'COORDINATOR') {
     redirect('/')
   }
 
@@ -326,8 +361,8 @@ export async function checkCanManageRegistrations(
     return { allowed: true, session }
   }
 
-  // Only staff (COORDINATOR/VOLUNTEER) can be assigned to manage events
-  if (session.role !== 'COORDINATOR' && session.role !== 'VOLUNTEER') {
+  // Only COORDINATOR (and ADMIN, handled above) can manage registrations
+  if (session.role !== 'COORDINATOR') {
     return { allowed: false, error: 'Unauthorized role' }
   }
 
@@ -360,8 +395,8 @@ export async function requireManageRegistrationsAccess(eventId: string) {
     return session
   }
 
-  // Only staff can manage in redirecting context
-  if (session.role !== 'COORDINATOR' && session.role !== 'VOLUNTEER') {
+  // Only COORDINATOR (and ADMIN, handled above) can manage registrations
+  if (session.role !== 'COORDINATOR') {
     redirect('/')
   }
 

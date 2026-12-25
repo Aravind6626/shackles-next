@@ -8,7 +8,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import Autocomplete from "@/components/ui/Autocomplete";
 import { compressImage } from "@/lib/compress-image";
-import { PASS_OPTIONS } from "@/lib/pricing";
+import { PASS_OPTIONS, resolvePassConfig } from "@/lib/pricing";
 import { fullRegistrationSchema, type FullRegistrationData } from "@/lib/schemas/registration-schema";
 
 // Lists for Dropdowns
@@ -57,7 +57,7 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
       password: "",
       confirmPassword: "",
       registrationType: "GENERAL",
-      amount: 500,
+      amount: 299,
       transactionId: "",
       proofUrl: "",
       proofPath: "",
@@ -88,7 +88,8 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
         void confirmPassword;
         void proofUrl;
         void proofPath;
-        reset({ ...rest, proofUrl: "", proofPath: "" });
+        const restoredPass = resolvePassConfig(rest.registrationType || "GENERAL") ?? resolvePassConfig("GENERAL");
+        reset({ ...rest, registrationType: restoredPass.id, amount: restoredPass.amount, proofUrl: "", proofPath: "" });
       }
     } catch (error) {
       console.warn("Failed to load form data from storage:", error);
@@ -378,12 +379,23 @@ export default function RegistrationForm({ yearShort }: RegistrationFormProps) {
             <div className={`transition-all duration-300 ${!formValues.registrationType ? 'opacity-50 pointer-events-none grayscale' : ''}`}>
               <div className="bg-gray-50 p-6 rounded-xl border border-gray-200 text-center">
                 <p className="text-sm text-gray-500 mb-2">Scan QR to Pay</p>
-                <div className="w-40 h-40 bg-white border-2 border-gray-200 mx-auto mb-3 flex items-center justify-center rounded-lg">
-                  <span className="text-xs text-gray-400 font-mono">PAYMENT QR CODE</span>
-                </div>
-                <p className="text-3xl font-black text-green-600">
-                  {formValues.amount > 0 ? `₹ ${formValues.amount}` : "--"}
-                </p>
+                {(() => {
+                  const selectedPass = PASS_OPTIONS.find((p) => p.id === formValues.registrationType) ?? PASS_OPTIONS[0];
+                  return (
+                    <>
+                      <div className="w-56 h-56 bg-white border-2 border-gray-200 mx-auto mb-3 p-2 flex items-center justify-center rounded-lg">
+                        <img
+                          src={selectedPass.qrImage}
+                          alt={`Payment QR code for ${selectedPass.label} pass (₹${selectedPass.amount})`}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                      <p className="text-3xl font-black text-green-600">
+                        ₹ {selectedPass.amount}
+                      </p>
+                    </>
+                  );
+                })()}
                 <p className="text-xs text-gray-400 mt-1">Wait for payment to complete before uploading</p>
               </div>
 

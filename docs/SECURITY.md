@@ -1,232 +1,159 @@
 # Security Documentation
 
-## Overview
+This document describes the security controls implemented in Shackles Symposium.
+Keep it in sync with code changes to auth, authorization, uploads, rate limiting,
+CSV handling, and the AI/RAG subsystem.
 
-This document describes the security architecture and practices implemented in Shackles Symposium.
+## Authentication and Sessions
 
-## Authentication (Auth.js v5)
+- **Auth.js v5** with the Prisma adapter and **database sessions**.
+- Credentials provider uses email + password; passwords are hashed with **bcryptjs**.
+- Session cookies are `HttpOnly` and `SameSite=Lax`.
+- `src/lib/session.ts` (`getSession`) re-reads the `User` row for every server
+  request and rejects tokens whose user was deleted or whose persisted role or
+  `sessionVersion` no longer matches the token. Password resets, role changes,
+  and staff deletion bump `sessionVersion` / delete sessions so stale tokens stop
+  working immediately.
+- Edge middleware uses `src/auth.config.ts` only for coarse route gating. Every
+  sensitive page, server action, and API route independently enforces
+  authentication and authorization on the server.
 
-### Session Management
+### Roles and event-scoped authorization
 
-The application uses **Auth.js v5** with **database sessions** for secure, stateless authentication.
+- `ADMIN`: full administrative access.
+- `COORDINATOR` / `VOLUNTEER`: staff roles limited to explicitly assigned
+  events and the permissions in `src/lib/permissions.ts`.
+- `PARTICIPANT` / `APPLICANT`: end-user roles with no administrative access.
 
-**Key Points:**
-- Sessions are stored in the PostgreSQL `Session` table (managed by `@auth/prisma-adapter`)
-- Credentials provider: Email + password authentication via bcryptjs password hashing
-- Session duration: 7 days with daily update checks
-- HTTPOnly cookies prevent XSS attacks
-- SameSite=Lax prevents CSRF attacks
+Server code checks event staff assignments through `checkEventStaff` /
+`requireEventStaff` (and the registration/marking helpers in `src/lib/session.ts`).
+Scanner, attendance, kit issuance, marking, registration management, and paper
+submission management all verify both role and assignment to the specific event.
+Server actions authenticate through `executeSafeAction` (or explicit session
+helpers) and validate input before database writes.
 
-**User Roles:**
-- `APPLICANT`: Default role for new registrations
-- `PARTICIPANT`: Active event participant
-- `COORDINATOR`: Event coordinator/staff
-- `ADMIN`: Full administrative access
+## Input Validation, Uploads, and CSV Handling
 
-### Protected Routes
-
-**Middleware-based Protection** (`src/middleware.ts`):
-- `/admin/*` → Requires ADMIN role
-- `/(protected)/*` → Requires authentication
-
-**Server Action Protection** (`src/server/actions/*`):
-- Check session exists: `getSession()`
-- Enforce admin role: `requireAdmin()`
-- Enforce logged-in: `requireSession()`
-
-**API Route Protection** (`src/app/api/*`):
-- Check session via `getSession()`
-- Return 401 if unauthorized
-- Return 403 if insufficient permissions
-
-### Password Security
-
-- Passwords hashed with **bcryptjs** (10 salt rounds)
-- Never store plaintext passwords
-- Session secret: min 32 characters (enforce via Zod validation)
-- Environment variable validation at app startup ensures SESSION_SECRET meets requirements
-
-## Environment Variable Validation
-
-All environment variables are validated at app startup using **Zod schemas** (`src/lib/env-validation.ts`).
-
-**Validation Benefits:**
-- Prevents app startup with missing critical configuration
-- Type-safe access to environment variables
-- Clear error messages for misconfiguration
-- Automated checking in CI/CD pipelines
-
-**Validated Variables:**
-- **Core (Required):** DATABASE_URL, SESSION_SECRET, STORAGE_PROVIDER, NEXT_PUBLIC_APP_URL
-- **Production (Required in production):** ACTIVE_YEAR, ACTIVE_PUBLIC_DOMAIN
-- **Conditional (If enabled):** Cloudflare R2 credentials, Resend/SMTP settings
-- **Optional (AI/RAG):** GEMINI_API_KEY (and optional model overrides)
+- API routes and server actions validate input with **Zod** schemas and bounded
+  string lengths. Prisma and internal error details are not returned to clients.
+- Upload endpoints check `Content-Length` early and enforce per-file size limits
+  before buffering:
+  - Payment proofs: max **4 MB**, image magic-byte validation.
+  - Paper submissions: max **10 MB** abstracts / **30 MB** presentations, document
+    magic-byte validation against the declared extension (PDF/OLE/ZIP), and
+    authority is limited to the team leader.
+  - File paths are generated server-side; signed/served file routes restrict
+    access and downloads use an allowlisted storage host.
+- Failed uploads clean up stored files, and replaced/deleted records remove their
+  local or R2 objects.
+- CSV imports are capped at **2 MB**, **2,000 data rows**, and 5,000 characters
+  per field (`src/lib/csv.ts`). CSV exports escape cells that could be
+  interpreted as spreadsheet formulas by prefixing them with `'`.
+- Registration windows are evaluated server-side from `src/lib/registration-window.ts`
+  and enforced in registration APIs, pages, and on-spot flows.
+- Registration pricing is resolved server-side from `src/lib/pricing.ts`
+  (GENERAL ₹299, WORKSHOP ₹199, COMBO ₹449); client-submitted amounts are not
+  trusted.
 
 ## Rate Limiting
 
-Rate limiting prevents abuse of sensitive endpoints using the in-memory limiter in `src/lib/rate-limit.ts` (with periodic expired-entry pruning and a max map size cap), suitable for a single-instance ~300-participant event.
+Rate limiting uses shared **PostgreSQL-backed buckets** (`RateLimitBucket`,
+migration `20261225091000_add_rate_limit_bucket`, `src/lib/rate-limit.ts`) so
+limits hold across serverless instances.
 
-### Implementation
+- Bucket identifiers (IPs, accounts, tokens) are hashed before storage.
+- Mutations use both IP and account/user-scoped buckets where relevant.
+- Client IP extraction honors `RATE_LIMIT_TRUST_PROXY` and validates forwarded
+  addresses; untrusted headers cannot be used to evade IP limits.
+- When the shared store is unavailable, sensitive limiters **fail closed**
+  (configurable `failureMode: "open"` only for non-sensitive cases).
+- Login, password reset, contact, registration, uploads, chat, publishing
+  selection results, exports, and admin import actions are rate-limited.
 
-- Auth/registration limits apply to mutations (`POST`, etc.) with campus-NAT-safe thresholds (60 req / 15 min per IP).
-- `/api/chat` is publicly accessible for event questions and rate-limited (20 req / min per IP in the route handler).
+## AI / RAG Security and Correctness
 
-## Input Validation
+- Verified knowledge sources live under `knowledge/` with a manifest and are
+  chunked, embedded with Gemini (`gemini-embedding-001`, 768 dims, task types
+  `RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`), and stored in PostgreSQL using
+  `pgvector` (`rule_chunks`, defined in `prisma/sql/rag_init.sql`).
+- Ingestion validates all documents before replacing data, runs transactionally,
+  deactivates removed/disabled sources, and logs per-document results.
+- Retrieval applies event/general filtering and returns citations from stored
+  metadata; answers are grounded in retrieved organizer-verified content.
+- The chat API emits NDJSON (`state`, `delta`, `sources`, `error`), validates
+  request size, and rate-limits by IP and user.
+- Conversation history is restored only from a server-signed history token
+  (`src/server/services/ai/conversation-token.ts`); clients cannot inject
+  arbitrary prior assistant turns.
+- Structured data in answers comes only from reliable `Event`, `Team`, and
+  `EventRegistration` queries via `structured-data.service.ts`; the model never
+  generates or executes SQL.
+- Database schema setup is explicit and cross-platform:
+  - `npm run rag:init` applies `prisma/sql/rag_init.sql` transactionally using
+    `DIRECT_DATABASE_URL || DATABASE_URL`.
+  - Production deployments run `prisma migrate deploy` + RAG schema init via
+    `scripts/vercel-prepare-db.mjs` (guarded to production builds) or
+    `npm run db:setup:prod`.
+  - CI supplies `DIRECT_DATABASE_URL` and runs `npm run rag:init`.
 
-All API routes and server actions validate input using **Zod schemas**.
+## Database Safety
 
-**Pattern:**
-```typescript
-const inputSchema = z.object({
-  eventId: z.string().uuid(),
-  action: z.enum(["create", "update", "delete"]),
-});
+- Migrations are additive/backup-safe. The marking migration
+  `20261224234000_simplify_marking_schema` archives legacy marking rows
+  verbatim into `LegacyMarkingBackup` (JSONB), backfills `EventRubric` /
+  `EventScore`, and only then drops legacy tables inside the migration
+  transaction.
+- The marking schema, session versioning, and rate-limit bucket migrations
+  require `DATABASE_URL` (and `DIRECT_DATABASE_URL` for migrations/schema init).
+- Admin audit logging records sensitive administrative actions; attendance CSV
+  export and abstract ZIP download are restricted to admins and assigned
+  coordinators and rate-limited.
+- Year-based archival and cleanup scripts remain the supported way to remove
+  data outside the active retention window.
 
-const validationResult = inputSchema.safeParse(body);
-if (!validationResult.success) {
-  return NextResponse.json(
-    { error: "Invalid input", details: validationResult.error.flatten() },
-    { status: 400 }
-  );
-}
-```
+## Storage and Email
 
-**Benefits:**
-- Type-safe request handling
-- Automatic validation errors
-- Protection against injection attacks
-- Clear error messages to clients
+- **Cloudflare R2** (`STORAGE_PROVIDER=r2`) in production; local `storage/`
+  directory for development. R2 credentials are required only when R2 is
+  enabled.
+- **Email** via Resend/SMTP configuration. In development, reset links may be
+  logged instead of sent.
+- Storage host allowlists prevent server-side request forgery when proxying
+  files from configured object storage.
+- Secrets (`SESSION_SECRET` / `AUTH_SECRET`, database URLs, Gemini key, R2 keys,
+  SMTP credentials) must be supplied through the deployment environment or a
+  secret manager and never committed.
 
-## Database Security
+## Environment Validation
 
-### Connection Pooling
+Environment variables are validated at startup (`src/lib/env-validation.ts`).
+Required and production-sensitive settings (database URLs, session secret,
+active year/domain, storage provider) fail fast when missing or malformed.
+Optional integrations (Gemini/RAG, R2, email) are validated when enabled.
 
-Prevent connection exhaustion with PgBouncer connection pooling:
-
-```
-DATABASE_URL=postgresql://user:pass@host/db?pgbouncer=true&connection_limit=10&pool_timeout=30
-```
-
-### Soft Deletes / Archiving
-
-- Old data is archived annually via `npm run archive:year:export`
-- Stale records cleaned via `npm run db:cleanup` (removes records 2+ years old)
-- No permanent deletion of user data without explicit archival first
-
-### Audit Logging
-
-- All registration changes logged to audit table
-- Admin actions tracked by user and timestamp
-- Export audits via `/api/admin/csv/audit/export`
-
-## Data Privacy
-
-### User Data Collection
-
-- Required: Email, name, phone, college information
-- Optional: Social links, accommodation preferences
-- QR tokens generated for attendance tracking (revokable)
-
-### Data Retention
-
-- Current + 2 previous years retained
-- Older data archived to cold storage
-- Cleanup script removes orphaned records from archived years
-
-### GDPR / Privacy Compliance
-
-- Users can request account deletion (admin-initiated)
-- Audit trail preserved for compliance
-- Encryption in transit (HTTPS enforced in production)
-- No third-party data sharing without consent
-
-## Third-Party Services
-
-### Pinecone (Vector Search)
-
-- Optional: Enable with `PINECONE_API_KEY`
-- Used for AI event recommendations only
-- Not required for core functionality
-- Events are embedded and uploaded on-demand
-
-### Cloudflare R2 (File Storage)
-
-- Production: Set `STORAGE_PROVIDER=r2`
-- Alternative (local dev): `STORAGE_PROVIDER=local` (`storage/` directory)
-- Credentials required: `R2_ACCOUNT_ID` (or `R2_ENDPOINT`), `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
-- Public base URL optional (for QR images in emails): `R2_PUBLIC_BASE_URL`
-
-### SMTP (Email Sending)
-
-- Used for account reset links and invitations
-- Credentials: `SMTP_USER`, `SMTP_PASS`
-- In development, reset links logged to console instead of sent
-- TLS/STARTTLS configurable via `SMTP_SECURE`
-
-## Deployment Security
-
-### Environment Configuration
-
-1. **Before Deployment:**
-   - Run `npm run build` (validates TypeScript, auth, routes)
-   - Set all required environment variables
-   - Run database migrations: `npm run db:migrate:prod`
-   - Seed admin user: `npm run db:seed`
-
-2. **Validation:**
-   - App startup automatically validates all env vars
-   - Misconfigurations prevent server from starting
-   - Clear error logs identify problems
-
-3. **Secrets Management:**
-   - Store SESSION_SECRET in secure vault (not in .env)
-   - Rotate PINECONE_API_KEY periodically
-   - Monitor database logs for unauthorized access
-
-### Production Checklist
+## Deployment Checklist
 
 - [ ] `NODE_ENV=production` set
-- [ ] `SESSION_SECRET` / `AUTH_SECRET` strong (32+ chars) and secret
-- [ ] `pgvector` extension enabled and `prisma/sql/rag_init.sql` applied
-- [ ] HTTPS enforced at reverse proxy
-- [ ] CORS properly configured if serving API separately
-- [ ] Regular backups of PostgreSQL database
-- [ ] Monitoring alerts set up for failed authentications
-- [ ] Audit logs monitored for suspicious activity
-
-## Security Best Practices
-
-### For Developers
-
-1. **Use Session Wrapper:** Always use `getSession()` from `@/lib/session.ts`
-2. **Validate All Input:** Add Zod schemas to new endpoints
-3. **Apply Rate Limiting:** Use `createRateLimiter()` for sensitive endpoints
-4. **Handle Errors Safely:** Never expose stack traces to clients in production
-5. **Follow Architecture Boundaries:** Business logic in services, not routes
-
-### For Admins
-
-1. **Regular Backups:** Daily automated database backups to cold storage
-2. **Audit Logs:** Review admin audit log monthly
-3. **Access Control:** Limit ADMIN role grants to trusted users
-4. **Environment Secrets:** Store in secure vault, rotate periodically
-5. **Updates:** Keep dependencies updated, monitor security advisories
+- [ ] Strong `SESSION_SECRET` / `AUTH_SECRET` (32+ chars)
+- [ ] `DATABASE_URL` and `DIRECT_DATABASE_URL` configured
+- [ ] `npm run db:migrate:prod` (or `db:setup:prod`) applied; `pgvector` enabled
+- [ ] `npm run rag:init` applied and knowledge ingested/validated
+- [ ] `RATE_LIMIT_STORE=postgres` (default outside tests) and
+      `RATE_LIMIT_TRUST_PROXY` set to match the hosting proxy topology
+- [ ] HTTPS enforced at the reverse proxy
+- [ ] Regular PostgreSQL backups and audit-log monitoring configured
+- [ ] `npm test -- --run`, `npm run lint`, and `npx tsc --noEmit` pass in CI
+- [ ] All new files (knowledge, scripts, migrations, tests, QR assets) committed
 
 ## Incident Response
 
-### Suspected Breach
-
-1. Immediately revoke compromised API keys
-2. Force password reset for affected users
-3. Review audit logs for unauthorized actions
-4. Snapshot database and preserve for forensics
-5. Notify affected users within 24 hours
-
-### Rate Limit Abuse
-
-- Automatic: Request rejected with 429 status
-- Monitor: Check Redis rate limit metrics
-- Manual: Admin can increase limits for legitimate high-volume users
+1. Revoke exposed API/storage keys and rotate `SESSION_SECRET`/`AUTH_SECRET`
+   (invalidates sessions).
+2. Force password resets for affected accounts (`sessionVersion` bump revokes
+   outstanding tokens).
+3. Review `AuditLog` entries for unauthorized admin actions.
+4. Preserve database/backups for forensics before cleanup.
+5. Notify affected participants and organizers as required.
 
 ## References
 

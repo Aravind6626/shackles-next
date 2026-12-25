@@ -490,16 +490,17 @@ export async function lockTeam(input: LockTeamInput): Promise<LockTeamResult> {
       throw new DomainError("TEAM_NOT_FOUND", "Team not found");
     }
 
-    if (team.status !== TeamStatus.OPEN) {
+    if (team.status !== TeamStatus.OPEN && team.status !== TeamStatus.DRAFT) {
       throw new DomainError(
         "TEAM_NOT_OPEN",
         `Team cannot be locked (current status: ${team.status})`
       );
     }
 
-    // 2. Validate team size constraints
+    // 2. Validate team size constraints against actual member registrations
+    const actualMemberCount = team.members.length;
     const { valid, error } = validateTeamSize(
-      team.memberCount,
+      actualMemberCount,
       team.event.teamMinSize,
       team.event.teamMaxSize
     );
@@ -512,13 +513,13 @@ export async function lockTeam(input: LockTeamInput): Promise<LockTeamResult> {
     const updated = await input.db.team.updateMany({
       where: {
         id: input.teamId,
-        status: TeamStatus.OPEN, // Only update if still OPEN
+        status: { in: [TeamStatus.OPEN, TeamStatus.DRAFT] },
       },
       data: {
         status: TeamStatus.LOCKED,
         lockedAt: new Date(),
         lockedBy: input.lockedBy,
-        memberCount: team.memberCount, // Ensure it's set correctly
+        memberCount: actualMemberCount,
         joinCode: null,
         joinCodeExpiresAt: null,
       },
@@ -537,7 +538,7 @@ export async function lockTeam(input: LockTeamInput): Promise<LockTeamResult> {
         teamId: input.teamId,
       },
       data: {
-        teamSize: team.memberCount,
+        teamSize: actualMemberCount,
       },
     });
 

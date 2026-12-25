@@ -45,6 +45,7 @@ export default async function LiveDashboardPage({
       registrations: {
         select: {
           id: true,
+          teamId: true,
           teamSize: true,
           attended: true,
           createdAt: true,
@@ -108,7 +109,7 @@ export default async function LiveDashboardPage({
                 {leaderboardEvents.map((event) => {
                   const isSelected = selectedEvent?.id === event.id;
                   const registrationCount = event.registrations.reduce(
-                    (sum, registration) => sum + (registration.teamSize || 1),
+                    (sum, registration) => sum + (registration.teamId ? 1 : registration.teamSize || 1),
                     0
                   );
 

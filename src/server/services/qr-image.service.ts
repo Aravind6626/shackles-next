@@ -35,7 +35,7 @@ export async function generateAndDeliverParticipantQr(input: GenerateQrInput) {
   const qrBuffer = await QRCode.toBuffer(qrValue, {
     width: 400,
     margin: 2,
-    errorCorrectionLevel: "H",
+    errorCorrectionLevel: "M",
   });
 
   const month = String(new Date().getUTCMonth() + 1).padStart(2, "0");
@@ -91,6 +91,7 @@ export async function generateAndDeliverParticipantQr(input: GenerateQrInput) {
         packageType: user.payment?.packageType || "EVENT_ONLY",
         eventYear: year,
         qrImageUrl,
+        qrImageBuffer: qrBuffer,
       });
       safeLogInfo("[QR]", `Payment verification email sent to ${user.email}`);
     }

@@ -1,727 +1,561 @@
 'use server'
 
-import { prisma } from '@/lib/prisma'
-import { executeSafeAction } from '@/lib/safe-action'
-import { getSession } from '@/lib/session'
-import { Permission } from '@/lib/permissions'
-import { Role } from '@prisma/client'
+import { revalidatePath } from 'next/cache'
+import { Prisma } from '@prisma/client'
 import { z } from 'zod'
+import { prisma } from '@/lib/prisma'
+import { getSession, checkEventStaff } from '@/lib/session'
+import { Permission } from '@/lib/permissions'
 
-// Validation schemas
-const CreateMarkingCriteriaSchema = z.object({
-  eventId: z.string().cuid(),
-  name: z.string().min(1).max(255),
-  description: z.string().optional(),
-  maxMarks: z.number().int().min(1).max(10000),
-  numberOfJudges: z.number().int().min(1).max(100),
-  components: z.array(z.object({
-    name: z.string().min(1).max(255),
-    description: z.string().optional(),
-    weightPercentage: z.number().min(0).max(100),
-    maxMarksForComponent: z.number().int().min(1),
-    order: z.number().int().min(0),
-  })).min(1, 'At least one component required'),
+export interface RubricCriterion {
+  id: string
+  name: string
+  maxMarks: number
+}
+
+export interface RubricData {
+  id: string
+  eventId: string
+  title: string
+  numberOfJudges: number
+  maxTotalMarks: number
+  criteria: RubricCriterion[]
+}
+
+export interface ScoringEntry {
+  entryId: string
+  entryType: 'TEAM' | 'INDIVIDUAL'
+  name: string
+  subtitle?: string
+  memberCount: number
+  attended: boolean
+  scores: Record<string, number[]>
+  totalScore: number
+  notes: string
+  updatedAt: string | null
+}
+
+export interface LeaderboardEntry {
+  rank: number
+  entryId: string
+  entryType: 'TEAM' | 'INDIVIDUAL'
+  name: string
+  subtitle?: string
+  memberCount: number
+  criterionAverages: Array<{ criterionId: string; name: string; average: number; maxMarks: number }>
+  totalScore: number
+  updatedAt: string | null
+}
+
+export interface LeaderboardData {
+  eventId: string
+  eventName: string
+  criteriaName: string
+  maxMarks: number
+  numberOfJudges: number
+  components: Array<{ id: string; name: string; maxMarks: number }>
+  entries: LeaderboardEntry[]
+  totalScored: number
+}
+
+const CriterionSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().trim().min(1, 'Criterion name is required').max(120),
+  maxMarks: z.number().int().min(1, 'Max marks must be at least 1').max(10000),
 })
 
-const UpdateMarkingCriteriaSchema = z.object({
+const SaveRubricSchema = z.object({
   eventId: z.string().cuid(),
-  name: z.string().min(1).max(255).optional(),
-  description: z.string().optional(),
-  maxMarks: z.number().int().min(1).max(10000).optional(),
-  numberOfJudges: z.number().int().min(1).max(100).optional(),
+  title: z.string().trim().min(1).max(150).default('Scoring Rubric'),
+  numberOfJudges: z.number().int().min(1).max(10).default(1),
+  criteria: z.array(CriterionSchema).min(1, 'Add at least one scoring criterion').max(20),
 })
 
-const AddComponentSchema = z.object({
+const SaveScoreSchema = z.object({
   eventId: z.string().cuid(),
-  name: z.string().min(1).max(255),
-  description: z.string().optional(),
-  weightPercentage: z.number().min(0).max(100),
-  maxMarksForComponent: z.number().int().min(1),
-  order: z.number().int().min(0),
+  entryId: z.string().cuid(),
+  entryType: z.enum(['TEAM', 'INDIVIDUAL']),
+  scores: z.record(z.string(), z.array(z.number().min(0))),
+  notes: z.string().max(500).optional(),
 })
 
-const DeleteComponentSchema = z.object({
-  eventId: z.string().cuid(),
-  componentId: z.string().cuid(),
-})
+function parseCriteria(raw: Prisma.JsonValue): RubricCriterion[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null
+      const rec = item as Record<string, unknown>
+      if (typeof rec.id !== 'string' || typeof rec.name !== 'string') return null
+      const maxMarks = Number(rec.maxMarks)
+      if (!Number.isFinite(maxMarks) || maxMarks <= 0) return null
+      return { id: rec.id, name: rec.name, maxMarks }
+    })
+    .filter((c): c is RubricCriterion => c !== null)
+}
 
-const SubmitMarksSchema = z.object({
-  eventId: z.string().cuid(),
-  teamMarks: z.array(z.object({
-    teamId: z.string().cuid(),
-    componentMarks: z.array(z.object({
-      componentId: z.string().cuid(),
-      marks: z.number().min(0),
-    })).min(1),
-  })).min(1),
-})
+function parseScores(raw: Prisma.JsonValue | undefined | null): Record<string, number[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const result: Record<string, number[]> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      result[k] = v.map((n) => (Number.isFinite(Number(n)) ? Number(n) : 0))
+    }
+  }
+  return result
+}
+
+function computeAveragesAndTotal(
+  criteria: RubricCriterion[],
+  numberOfJudges: number,
+  scores: Record<string, number[]>
+) {
+  const judges = Math.max(1, numberOfJudges)
+  const criterionAverages = criteria.map((c) => {
+    const vals = scores[c.id] || []
+    let sum = 0
+    for (let j = 0; j < judges; j++) {
+      const v = Number(vals[j] ?? 0)
+      sum += Number.isFinite(v) ? v : 0
+    }
+    const average = Math.round((sum / judges) * 100) / 100
+    return { criterionId: c.id, name: c.name, average, maxMarks: c.maxMarks }
+  })
+  const totalScore = Math.round(criterionAverages.reduce((s, c) => s + c.average, 0) * 100) / 100
+  return { criterionAverages, totalScore }
+}
+
+function revalidateMarkingPaths(eventId: string) {
+  revalidatePath('/admin/marking')
+  revalidatePath('/admin/marking/allocate')
+  revalidatePath('/admin/liveDashboard')
+  revalidatePath(`/admin/event-registrations/${eventId}`)
+}
 
 /**
- * Create marking criteria for an event with scoring components
- * SuperAdmin only
+ * Load an event's rubric (if configured) for Setup Criteria.
  */
-export async function createMarkingCriteria(
-  input: z.infer<typeof CreateMarkingCriteriaSchema>
-) {
-  return executeSafeAction({ roles: [Role.ADMIN], permission: Permission.MANAGE_SCORES }, async (session) => {
-    // Validate input
-    const validated = CreateMarkingCriteriaSchema.parse(input)
+export async function getEventRubric(eventId: string): Promise<{
+  success: boolean
+  error?: string
+  rubric?: RubricData | null
+}> {
+  try {
+    const session = await getSession()
+    if (!session?.userId) return { success: false, error: 'Not authenticated' }
+    if (session.role !== 'ADMIN') {
+      const access = await checkEventStaff(eventId, Permission.MANAGE_SCORES)
+      if (!access.allowed) return { success: false, error: 'Unauthorized' }
+    }
 
-    // Check if criteria already exists for this event
-    const existing = await prisma.markingCriteria.findUnique({
-      where: { eventId: validated.eventId },
+    const row = await prisma.eventRubric.findUnique({ where: { eventId } })
+    if (!row) return { success: true, rubric: null }
+
+    return {
+      success: true,
+      rubric: {
+        id: row.id,
+        eventId: row.eventId,
+        title: row.title,
+        numberOfJudges: row.numberOfJudges,
+        maxTotalMarks: row.maxTotalMarks,
+        criteria: parseCriteria(row.criteria),
+      },
+    }
+  } catch (err) {
+    console.error('[getEventRubric] Error:', err)
+    return { success: false, error: 'Failed to load scoring criteria.' }
+  }
+}
+
+/**
+ * Create or update an event's scoring rubric (ADMIN only).
+ * Auto-calculates maxTotalMarks from criterion max marks.
+ */
+export async function saveEventRubric(input: z.infer<typeof SaveRubricSchema>): Promise<{
+  success: boolean
+  error?: string
+  message?: string
+  rubric?: RubricData
+}> {
+  try {
+    const session = await getSession()
+    if (!session?.userId || session.role !== 'ADMIN') {
+      return { success: false, error: 'Only admins can configure scoring criteria.' }
+    }
+
+    const parsed = SaveRubricSchema.safeParse(input)
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0]?.message || 'Invalid criteria input.' }
+    }
+
+    const { eventId, title, numberOfJudges, criteria } = parsed.data
+    const maxTotalMarks = criteria.reduce((sum, c) => sum + c.maxMarks, 0)
+
+    const event = await prisma.event.findUnique({ where: { id: eventId }, select: { id: true } })
+    if (!event) return { success: false, error: 'Event not found.' }
+
+    const saved = await prisma.$transaction(async (tx) => {
+      const rubric = await tx.eventRubric.upsert({
+        where: { eventId },
+        create: {
+          eventId,
+          title,
+          numberOfJudges,
+          maxTotalMarks,
+          criteria: criteria as unknown as Prisma.InputJsonValue,
+        },
+        update: {
+          title,
+          numberOfJudges,
+          maxTotalMarks,
+          criteria: criteria as unknown as Prisma.InputJsonValue,
+        },
+      })
+
+      // Recalculate existing totalScores if criteria or judge count changed
+      const existingScores = await tx.eventScore.findMany({ where: { rubricId: rubric.id } })
+      for (const s of existingScores) {
+        const { totalScore } = computeAveragesAndTotal(criteria, numberOfJudges, parseScores(s.scores))
+        await tx.eventScore.update({
+          where: { id: s.id },
+          data: { totalScore },
+        })
+      }
+
+      return rubric
+    })
+
+    revalidateMarkingPaths(eventId)
+    return {
+      success: true,
+      message: 'Scoring criteria saved.',
+      rubric: {
+        id: saved.id,
+        eventId: saved.eventId,
+        title: saved.title,
+        numberOfJudges: saved.numberOfJudges,
+        maxTotalMarks: saved.maxTotalMarks,
+        criteria,
+      },
+    }
+  } catch (err) {
+    console.error('[saveEventRubric] Error:', err)
+    return { success: false, error: 'Failed to save scoring criteria.' }
+  }
+}
+
+/**
+ * Load everything needed to enter marks for a TEAM or INDIVIDUAL event.
+ */
+export async function getEventMarkingOverview(eventId: string): Promise<{
+  success: boolean
+  error?: string
+  event?: { id: string; name: string; participationMode: 'TEAM' | 'INDIVIDUAL' }
+  rubric?: RubricData | null
+  entries?: ScoringEntry[]
+}> {
+  try {
+    const session = await getSession()
+    if (!session?.userId) return { success: false, error: 'Not authenticated' }
+    if (session.role !== 'ADMIN') {
+      const access = await checkEventStaff(eventId, Permission.MANAGE_SCORES)
+      if (!access.allowed) return { success: false, error: 'Unauthorized for this event.' }
+    }
+
+    const event = await prisma.event.findUnique({
+      where: { id: eventId },
+      select: { id: true, name: true, participationMode: true },
+    })
+    if (!event) return { success: false, error: 'Event not found.' }
+
+    const rubricRow = await prisma.eventRubric.findUnique({ where: { eventId } })
+    const rubric: RubricData | null = rubricRow
+      ? {
+          id: rubricRow.id,
+          eventId: rubricRow.eventId,
+          title: rubricRow.title,
+          numberOfJudges: rubricRow.numberOfJudges,
+          maxTotalMarks: rubricRow.maxTotalMarks,
+          criteria: parseCriteria(rubricRow.criteria),
+        }
+      : null
+
+    const scoreRows = await prisma.eventScore.findMany({ where: { eventId } })
+    const scoreByTeam = new Map(scoreRows.filter((s) => s.teamId).map((s) => [s.teamId!, s]))
+    const scoreByUser = new Map(scoreRows.filter((s) => s.userId).map((s) => [s.userId!, s]))
+
+    let entries: ScoringEntry[] = []
+
+    if (event.participationMode === 'TEAM') {
+      const teams = await prisma.team.findMany({
+        where: { eventId, status: { in: ['OPEN', 'DRAFT', 'LOCKED'] } },
+        include: { members: { select: { attended: true } } },
+        orderBy: { nameNormalized: 'asc' },
+      })
+
+      entries = teams.map((team) => {
+        const s = scoreByTeam.get(team.id)
+        return {
+          entryId: team.id,
+          entryType: 'TEAM',
+          name: team.name,
+          subtitle: team.teamCode,
+          memberCount: team.members.length,
+          attended: team.members.some((m) => m.attended),
+          scores: parseScores(s?.scores),
+          totalScore: s ? Number(s.totalScore) : 0,
+          notes: s?.notes || '',
+          updatedAt: s?.updatedAt.toISOString() || null,
+        }
+      })
+    } else {
+      const regs = await prisma.eventRegistration.findMany({
+        where: { eventId },
+        include: {
+          user: { select: { id: true, firstName: true, lastName: true, shacklesId: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      })
+
+      entries = regs.map((reg) => {
+        const s = scoreByUser.get(reg.userId)
+        return {
+          entryId: reg.userId,
+          entryType: 'INDIVIDUAL',
+          name: `${reg.user.firstName} ${reg.user.lastName}`.trim(),
+          subtitle: reg.user.shacklesId || undefined,
+          memberCount: 1,
+          attended: reg.attended,
+          scores: parseScores(s?.scores),
+          totalScore: s ? Number(s.totalScore) : 0,
+          notes: s?.notes || '',
+          updatedAt: s?.updatedAt.toISOString() || null,
+        }
+      })
+    }
+
+    return {
+      success: true,
+      event: {
+        id: event.id,
+        name: event.name,
+        participationMode: event.participationMode,
+      },
+      rubric,
+      entries,
+    }
+  } catch (err) {
+    console.error('[getEventMarkingOverview] Error:', err)
+    return { success: false, error: 'Failed to load marking data.' }
+  }
+}
+
+/**
+ * Save scores for one team or individual participant.
+ * Validates bounds [0, criterion.maxMarks] and computes totalScore server-side.
+ */
+export async function saveEventScore(input: z.infer<typeof SaveScoreSchema>): Promise<{
+  success: boolean
+  error?: string
+  totalScore?: number
+}> {
+  try {
+    const session = await getSession()
+    if (!session?.userId) return { success: false, error: 'Not authenticated' }
+
+    const parsed = SaveScoreSchema.safeParse(input)
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0]?.message || 'Invalid score input.' }
+    }
+
+    const { eventId, entryId, entryType, scores, notes } = parsed.data
+
+    if (session.role !== 'ADMIN') {
+      const access = await checkEventStaff(eventId, Permission.MANAGE_SCORES)
+      if (!access.allowed) return { success: false, error: 'Unauthorized for this event.' }
+    }
+
+    const rubric = await prisma.eventRubric.findUnique({ where: { eventId } })
+    if (!rubric) return { success: false, error: 'Scoring criteria not configured for this event.' }
+
+    const criteria = parseCriteria(rubric.criteria)
+    const sanitizedScores: Record<string, number[]> = {}
+
+    for (const c of criteria) {
+      const rawVals = scores[c.id] || []
+      const cleaned: number[] = []
+      for (let j = 0; j < rubric.numberOfJudges; j++) {
+        const val = Number(rawVals[j] ?? 0)
+        if (!Number.isFinite(val) || val < 0 || val > c.maxMarks) {
+          return {
+            success: false,
+            error: `"${c.name}" marks must be between 0 and ${c.maxMarks}.`,
+          }
+        }
+        cleaned.push(Math.round(val * 100) / 100)
+      }
+      sanitizedScores[c.id] = cleaned
+    }
+
+    // Verify target belongs to this event
+    if (entryType === 'TEAM') {
+      const team = await prisma.team.findUnique({
+        where: { id: entryId },
+        select: { id: true, eventId: true },
+      })
+      if (!team || team.eventId !== eventId) {
+        return { success: false, error: 'Team not found in this event.' }
+      }
+    } else {
+      const reg = await prisma.eventRegistration.findUnique({
+        where: { userId_eventId: { userId: entryId, eventId } },
+        select: { id: true },
+      })
+      if (!reg) {
+        return { success: false, error: 'Participant not registered for this event.' }
+      }
+    }
+
+    const { totalScore } = computeAveragesAndTotal(criteria, rubric.numberOfJudges, sanitizedScores)
+
+    const existing = await prisma.eventScore.findFirst({
+      where: entryType === 'TEAM' ? { eventId, teamId: entryId } : { eventId, userId: entryId },
       select: { id: true },
     })
 
     if (existing) {
-      throw new Error('Marking criteria already exists for this event')
-    }
-
-    // Verify all components have valid weight percentages that sum appropriately
-    const totalWeight = validated.components.reduce((sum, c) => sum + c.weightPercentage, 0)
-    if (totalWeight !== 100) {
-      throw new Error(`Component weights must sum to 100% (currently ${totalWeight}%)`)
-    }
-
-    // Create criteria with components in transaction
-    const criteria = await prisma.markingCriteria.create({
-      data: {
-        eventId: validated.eventId,
-        name: validated.name,
-        description: validated.description,
-        maxMarks: validated.maxMarks,
-        numberOfJudges: validated.numberOfJudges,
-        components: {
-          createMany: {
-            data: validated.components,
-          },
+      await prisma.eventScore.update({
+        where: { id: existing.id },
+        data: {
+          rubricId: rubric.id,
+          scores: sanitizedScores as unknown as Prisma.InputJsonValue,
+          totalScore,
+          notes: notes?.trim() || null,
+          updatedBy: session.userId,
         },
-      },
-      include: {
-        components: {
-          orderBy: { order: 'asc' },
+      })
+    } else {
+      await prisma.eventScore.create({
+        data: {
+          eventId,
+          rubricId: rubric.id,
+          teamId: entryType === 'TEAM' ? entryId : null,
+          userId: entryType === 'INDIVIDUAL' ? entryId : null,
+          scores: sanitizedScores as unknown as Prisma.InputJsonValue,
+          totalScore,
+          notes: notes?.trim() || null,
+          updatedBy: session.userId,
         },
-      },
-    })
-
-    return {
-      criteriaId: criteria.id,
-      message: `Created marking criteria with ${criteria.components.length} components`,
-    }
-  })
-}
-
-/**
- * Get marking criteria and components for an event
- */
-export async function getMarkingCriteria(eventId: string) {
-  try {
-    const session = await getSession();
-    if (!session?.userId || (session.role !== 'ADMIN' && session.role !== 'COORDINATOR')) {
-      return { success: false, error: 'Unauthorized to manage marking criteria' };
+      })
     }
 
-    const criteria = await prisma.markingCriteria.findUnique({
-      where: { eventId },
-      include: {
-        components: {
-          orderBy: { order: 'asc' },
-        },
-      },
-    })
-
-    if (!criteria) {
-      return { success: false, error: 'No marking criteria found for this event' };
-    }
-
-    return {
-      success: true,
-      data: {
-        id: criteria.id,
-      name: criteria.name,
-      description: criteria.description,
-      maxMarks: criteria.maxMarks,
-      numberOfJudges: criteria.numberOfJudges,
-      components: criteria.components.map(c => ({
-        id: c.id,
-        name: c.name,
-        description: c.description,
-        weightPercentage: Number(c.weightPercentage),
-        maxMarksForComponent: c.maxMarksForComponent,
-        order: c.order,
-      })),
-        createdAt: criteria.createdAt,
-      }
-    };
-  } catch (error) {
-    console.error("getMarkingCriteria error:", error);
-    return { success: false, error: "An unexpected error occurred" };
+    revalidateMarkingPaths(eventId)
+    return { success: true, totalScore }
+  } catch (err) {
+    console.error('[saveEventScore] Error:', err)
+    return { success: false, error: 'Failed to save score.' }
   }
 }
 
 /**
- * Update marking criteria details
- * SuperAdmin only
+ * Ranked leaderboard for both TEAM and INDIVIDUAL events.
  */
-export async function updateMarkingCriteria(
-  input: z.infer<typeof UpdateMarkingCriteriaSchema>
-) {
-  return executeSafeAction({ roles: [Role.ADMIN], permission: Permission.MANAGE_SCORES }, async (session) => {
-    const validated = UpdateMarkingCriteriaSchema.parse(input)
+export async function getLeaderboardData(eventId: string): Promise<{
+  success: boolean
+  error?: string
+  leaderboard?: LeaderboardData
+}> {
+  try {
+    const session = await getSession()
+    if (!session?.userId) return { success: false, error: 'Not authenticated' }
+    if (session.role !== 'ADMIN') {
+      const access = await checkEventStaff(eventId, Permission.MANAGE_SCORES)
+      if (!access.allowed) return { success: false, error: 'Unauthorized for this event.' }
+    }
 
-    // Update criteria
-    const criteria = await prisma.markingCriteria.update({
-      where: { eventId: validated.eventId },
-      data: {
-        ...(validated.name && { name: validated.name }),
-        ...(validated.description !== undefined && { description: validated.description }),
-        ...(validated.maxMarks && { maxMarks: validated.maxMarks }),
-        ...(validated.numberOfJudges && { numberOfJudges: validated.numberOfJudges }),
-      },
-      include: {
-        components: {
-          orderBy: { order: 'asc' },
+    const event = await prisma.event.findUnique({
+      where: { id: eventId },
+      select: { id: true, name: true, participationMode: true },
+    })
+    if (!event) return { success: false, error: 'Event not found.' }
+
+    const rubric = await prisma.eventRubric.findUnique({ where: { eventId } })
+    if (!rubric) {
+      return {
+        success: true,
+        leaderboard: {
+          eventId: event.id,
+          eventName: event.name,
+          criteriaName: 'Not Configured',
+          maxMarks: 0,
+          numberOfJudges: 1,
+          components: [],
+          entries: [],
+          totalScored: 0,
         },
-      },
-    })
+      }
+    }
 
-    return { criteriaId: criteria.id, message: 'Criteria updated successfully' }
-  })
-}
-
-/**
- * Delete marking criteria for an event
- * SuperAdmin only
- */
-export async function deleteMarkingCriteria(eventId: string) {
-  return executeSafeAction({ roles: [Role.ADMIN], permission: Permission.MANAGE_SCORES }, async (session) => {
-    // Delete criteria (cascades to components, team marks, component marks, judge markings)
-    await prisma.markingCriteria.delete({
+    const criteria = parseCriteria(rubric.criteria)
+    const scoreRows = await prisma.eventScore.findMany({
       where: { eventId },
-    })
-
-    return { message: 'Marking criteria deleted successfully' }
-  })
-}
-
-/**
- * Add a scoring component to existing criteria
- * SuperAdmin only
- */
-export async function addComponent(input: z.infer<typeof AddComponentSchema>) {
-  return executeSafeAction({ roles: [Role.ADMIN], permission: Permission.MANAGE_SCORES }, async (session) => {
-    const validated = AddComponentSchema.parse(input)
-
-    // Get current criteria to check weights
-    const criteria = await prisma.markingCriteria.findUnique({
-      where: { eventId: validated.eventId },
-      include: { components: true },
-    })
-
-    if (!criteria) {
-      throw new Error('Marking criteria not found')
-    }
-
-    // Check if order already exists
-    const existingOrder = await prisma.criteriaComponent.findFirst({
-      where: {
-        markingCriteriaId: criteria.id,
-        order: validated.order,
+      include: {
+        team: { select: { id: true, name: true, teamCode: true, members: { select: { id: true } } } },
+        user: { select: { id: true, firstName: true, lastName: true, shacklesId: true } },
       },
-      select: { id: true },
+      orderBy: [{ totalScore: 'desc' }, { updatedAt: 'asc' }],
     })
 
-    if (existingOrder) {
-      throw new Error(`Component order ${validated.order} already exists`)
-    }
+    const entries: LeaderboardEntry[] = scoreRows.map((row, idx) => {
+      const parsedScores = parseScores(row.scores)
+      const { criterionAverages, totalScore } = computeAveragesAndTotal(
+        criteria,
+        rubric.numberOfJudges,
+        parsedScores
+      )
 
-    // Create component
-    const component = await prisma.criteriaComponent.create({
-      data: {
-        markingCriteriaId: criteria.id,
-        name: validated.name,
-        description: validated.description,
-        weightPercentage: validated.weightPercentage,
-        maxMarksForComponent: validated.maxMarksForComponent,
-        order: validated.order,
-      },
+      if (row.team) {
+        return {
+          rank: idx + 1,
+          entryId: row.team.id,
+          entryType: 'TEAM',
+          name: row.team.name,
+          subtitle: row.team.teamCode,
+          memberCount: row.team.members.length,
+          criterionAverages,
+          totalScore,
+          updatedAt: row.updatedAt.toISOString(),
+        }
+      }
+
+      return {
+        rank: idx + 1,
+        entryId: row.userId || row.id,
+        entryType: 'INDIVIDUAL',
+        name: row.user ? `${row.user.firstName} ${row.user.lastName}`.trim() : 'Participant',
+        subtitle: row.user?.shacklesId || undefined,
+        memberCount: 1,
+        criterionAverages,
+        totalScore,
+        updatedAt: row.updatedAt.toISOString(),
+      }
     })
 
     return {
-      componentId: component.id,
-      message: 'Component added successfully',
-    }
-  })
-}
-
-/**
- * Delete a scoring component
- * SuperAdmin only
- */
-export async function deleteComponent(input: z.infer<typeof DeleteComponentSchema>) {
-  return executeSafeAction({ roles: [Role.ADMIN], permission: Permission.MANAGE_SCORES }, async (session) => {
-    const validated = DeleteComponentSchema.parse(input)
-
-    // Verify component belongs to event's criteria
-    const component = await prisma.criteriaComponent.findFirst({
-      where: {
-        id: validated.componentId,
-        criteria: { eventId: validated.eventId },
-      },
-      select: { id: true },
-    })
-
-    if (!component) {
-      throw new Error('Component not found for this event')
-    }
-
-    // Delete component (cascades to judge markings for this component)
-    await prisma.criteriaComponent.delete({
-      where: { id: validated.componentId },
-    })
-
-    return { message: 'Component deleted successfully' }
-  })
-}
-
-/**
- * Get leaderboard with aggregated team marks
- * SuperAdmin only - judge identities hidden
- */
-export async function getLeaderboard(eventId: string) {
-  return executeSafeAction({ roles: [Role.ADMIN, Role.COORDINATOR], permission: Permission.MANAGE_SCORES }, async (session) => {
-    const criteria = await prisma.markingCriteria.findUnique({
-      where: { eventId },
-      include: {
-        components: {
-          orderBy: { order: 'asc' },
-        },
-        teamMarks: {
-          where: { isSubmitted: true },
-          include: {
-            team: {
-              select: {
-                id: true,
-                name: true,
-                memberCount: true,
-              },
-            },
-            componentMarks: true,
-          },
-          orderBy: { totalMarks: 'desc' },
-        },
-      },
-    })
-
-    if (!criteria) {
-      throw new Error('No marking criteria found')
-    }
-
-    return {
+      success: true,
       leaderboard: {
-        eventId,
-        maxMarks: criteria.maxMarks,
-        components: criteria.components.map(c => ({
-          ...c,
-          weightPercentage: Number(c.weightPercentage),
-        })),
-        teams: criteria.teamMarks.map((tm, index) => ({
-          rank: index + 1,
-          teamId: tm.team.id,
-          teamName: tm.team.name,
-          memberCount: tm.team.memberCount,
-          totalMarks: Number(tm.totalMarks),
-          submittedAt: tm.submittedAt,
-          componentMarks: tm.componentMarks.map(cm => ({
-            componentId: cm.componentId,
-            averageMarks: Number(cm.averageMarks),
-          })),
-        })),
+        eventId: event.id,
+        eventName: event.name,
+        criteriaName: rubric.title,
+        maxMarks: rubric.maxTotalMarks,
+        numberOfJudges: rubric.numberOfJudges,
+        components: criteria.map((c) => ({ id: c.id, name: c.name, maxMarks: c.maxMarks })),
+        entries,
+        totalScored: entries.length,
       },
     }
-  })
-}
-
-// ---------------------------------------------------------------------------
-// Fetch criteria for coordinator/judge view (migrated from api/marking/criteria GET)
-// ---------------------------------------------------------------------------
-
-export async function fetchCriteriaForCoordinator(eventId: string) {
-  if (!eventId) return { success: false, error: 'eventId required' }
-  const session = await getSession();
-  if (!session?.userId || (session.role !== Role.ADMIN && session.role !== Role.COORDINATOR)) {
-    return { success: false, error: 'Unauthorized to access marking criteria' }
-  }
-
-  try {
-    const criteria = await prisma.markingCriteria.findUnique({
-      where: { eventId },
-      include: {
-        components: {
-          orderBy: { order: 'asc' },
-        },
-      },
-    })
-
-    if (!criteria) {
-      return { success: false, error: 'Marking criteria not found' }
-    }
-
-    return {
-      success: true,
-      criteria: {
-        id: criteria.id,
-        name: criteria.name,
-        description: criteria.description,
-        maxMarks: criteria.maxMarks,
-        numberOfJudges: criteria.numberOfJudges,
-        components: criteria.components.map(c => ({
-          ...c,
-          weightPercentage: Number(c.weightPercentage),
-        })),
-        createdAt: criteria.createdAt,
-        updatedAt: criteria.updatedAt,
-      },
-    }
-  } catch (error) {
-    console.error('fetchCriteriaForCoordinator error:', error)
-    return { success: false, error: 'Failed to fetch criteria' }
+  } catch (err) {
+    console.error('[getLeaderboardData] Error:', err)
+    return { success: false, error: 'Failed to load leaderboard.' }
   }
 }
-
-// ---------------------------------------------------------------------------
-// Submit marks (migrated from api/marking/submit-marks)
-// ---------------------------------------------------------------------------
-
-const SubmitJudgeMarksSchema = z.object({
-  eventId: z.string().cuid(),
-  teamMarks: z.array(z.object({
-    teamId: z.string().cuid(),
-    judgeId: z.string().cuid().optional(),
-    componentMarks: z.array(z.object({
-      componentId: z.string().cuid(),
-      marks: z.number().min(0),
-    })).min(1),
-  })).min(1),
-})
-
-export async function submitJudgeMarks(input: z.infer<typeof SubmitJudgeMarksSchema>) {
-  const session = await getSession();
-  if (!session?.userId || (session.role !== Role.ADMIN && session.role !== Role.COORDINATOR)) {
-    return { success: false, error: 'Unauthorized to submit marks' }
-  }
-  let validated: z.infer<typeof SubmitJudgeMarksSchema>
-  try {
-    validated = SubmitJudgeMarksSchema.parse(input)
-  } catch (e) {
-    return { success: false, error: 'Invalid request body' }
-  }
-
-  const { eventId, teamMarks } = validated
-
-  try {
-    const criteria = await prisma.markingCriteria.findUnique({
-      where: { eventId },
-      include: { components: true },
-    })
-
-    if (!criteria) {
-      return { success: false, error: 'Marking criteria not found for this event' }
-    }
-
-    // Validate components exist and marks within bounds
-    for (const tm of teamMarks) {
-      for (const cm of tm.componentMarks) {
-        const component = criteria.components.find(c => c.id === cm.componentId)
-        if (!component) {
-          return { success: false, error: `Component ${cm.componentId} not found` }
-        }
-        if (cm.marks > component.maxMarksForComponent) {
-          return { success: false, error: `Marks for component ${component.name} exceed max (${component.maxMarksForComponent})` }
-        }
-      }
-    }
-
-    const results: Array<{
-      teamId: string;
-      teamName?: string;
-      success: boolean;
-      error?: string;
-      totalMarks?: number;
-      componentMarksCount?: number;
-    }> = []
-
-    for (const tm of teamMarks) {
-      try {
-        await prisma.$transaction(async (tx) => {
-          const team = await tx.team.findFirst({
-            where: { id: tm.teamId, eventId },
-            select: { id: true, name: true },
-          })
-
-          if (!team) {
-            throw new Error('Team not found for this event')
-          }
-
-          let teamMark = await tx.teamMark.findFirst({
-            where: { teamId: tm.teamId, markingCriteriaId: criteria.id },
-          })
-
-          if (!teamMark) {
-            teamMark = await tx.teamMark.create({
-              data: { teamId: tm.teamId, markingCriteriaId: criteria.id, isSubmitted: false },
-            })
-          }
-
-          const newJudgeComponents = new Set<string>();
-
-          if (tm.judgeId) {
-            for (const cm of tm.componentMarks) {
-              const existing = await tx.judgeMarking.findFirst({
-                where: {
-                  teamId: tm.teamId,
-                  markingCriteriaId: criteria.id,
-                  componentId: cm.componentId,
-                  judgeId: tm.judgeId,
-                },
-                select: { id: true },
-              })
-              if (!existing) {
-                await tx.judgeMarking.create({
-                  data: {
-                    teamId: tm.teamId,
-                    markingCriteriaId: criteria.id,
-                    componentId: cm.componentId,
-                    judgeId: tm.judgeId,
-                    marksAwarded: cm.marks,
-                  },
-                })
-                newJudgeComponents.add(cm.componentId)
-              } else {
-                await tx.judgeMarking.update({
-                  where: { id: existing.id },
-                  data: { marksAwarded: cm.marks },
-                })
-              }
-            }
-          }
-
-          let totalMarks = 0
-          const componentUpdates = []
-
-          for (const component of criteria.components) {
-            const marksForComponent = tm.componentMarks.find(m => m.componentId === component.id)
-            if (!marksForComponent) continue
-
-            let finalAverage = marksForComponent.marks
-            if (tm.judgeId) {
-              const allJudgeMarks = await tx.judgeMarking.findMany({
-                where: { teamId: tm.teamId, markingCriteriaId: criteria.id, componentId: component.id },
-              })
-              finalAverage = allJudgeMarks.reduce((s, j) => s + Number(j.marksAwarded), 0) / allJudgeMarks.length
-            }
-
-            const weighted = (finalAverage / component.maxMarksForComponent) * Number(component.weightPercentage)
-            totalMarks += weighted
-
-            const componentMark = await tx.componentMark.findFirst({
-              where: { teamMarkId: teamMark.id, componentId: component.id },
-            })
-
-            if (componentMark) {
-              await tx.componentMark.update({
-                where: { id: componentMark.id },
-                data: {
-                  averageMarks: finalAverage,
-                  judgeCount: tm.judgeId 
-                    ? (newJudgeComponents.has(component.id) ? componentMark.judgeCount + 1 : componentMark.judgeCount)
-                    : 1,
-                },
-              })
-            } else {
-              await tx.componentMark.create({
-                data: {
-                  teamMarkId: teamMark.id,
-                  componentId: component.id,
-                  averageMarks: finalAverage,
-                  judgeCount: 1,
-                },
-              })
-            }
-
-            componentUpdates.push({ componentId: component.id, marks: marksForComponent.marks })
-          }
-
-          // Scale from percentage (since weights sum to 100) to actual criteria.maxMarks
-          totalMarks = (totalMarks / 100) * criteria.maxMarks
-
-          await tx.teamMark.update({
-            where: { id: teamMark.id },
-            data: { totalMarks, isSubmitted: true, submittedAt: new Date() },
-          })
-
-          results.push({
-            teamId: tm.teamId,
-            teamName: team.name,
-            success: true,
-            totalMarks,
-            componentMarksCount: componentUpdates.length,
-          })
-        })
-      } catch (error) {
-        console.error(`Error submitting marks for team ${tm.teamId}:`, error)
-        results.push({ teamId: tm.teamId, success: false, error: error instanceof Error ? error.message : 'Failed to submit marks' })
-      }
-    }
-
-    const succeeded = results.filter(r => r.success).length
-    const failed = results.length - succeeded
-
-    return {
-      success: true,
-      message: `Submitted marks for ${succeeded}/${results.length} teams`,
-      results,
-      summary: { succeeded, failed, total: results.length },
-    }
-  } catch (error) {
-    console.error('submitJudgeMarks error:', error)
-    return { success: false, error: 'Failed to submit marks' }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Get team marks (migrated from api/marking/team-marks GET)
-// ---------------------------------------------------------------------------
-
-export async function getTeamMarks(input: { eventId: string; teamId: string }) {
-  const { eventId, teamId } = input
-  if (!eventId || !teamId) return { success: false, error: 'eventId and teamId required' }
-  const session = await getSession();
-  if (!session?.userId || (session.role !== Role.ADMIN && session.role !== Role.COORDINATOR)) {
-    return { success: false, error: 'Unauthorized to view team marks' }
-  }
-
-  try {
-    const team = await prisma.team.findFirst({
-      where: { id: teamId, eventId },
-      select: { id: true, name: true },
-    })
-
-    if (!team) return { success: false, error: 'Team not found for this event' }
-
-    const teamMark = await prisma.teamMark.findFirst({
-      where: { teamId, criteria: { eventId } },
-      include: {
-        componentMarks: {
-          include: {
-            component: {
-              select: { id: true, name: true, maxMarksForComponent: true },
-            },
-          },
-        },
-        criteria: {
-          select: { id: true, name: true, maxMarks: true, numberOfJudges: true },
-        },
-      },
-    })
-
-    if (!teamMark) {
-      return { success: true, marks: null, message: 'No marks submitted for this team yet' }
-    }
-
-    return {
-      success: true,
-      marks: {
-        teamId,
-        teamName: team.name,
-        totalMarks: Number(teamMark.totalMarks),
-        isSubmitted: teamMark.isSubmitted,
-        submittedAt: teamMark.submittedAt,
-        criteria: teamMark.criteria,
-        componentMarks: teamMark.componentMarks.map(cm => ({
-          componentId: cm.componentId,
-          componentName: cm.component.name,
-          averageMarks: Number(cm.averageMarks),
-          maxMarks: cm.component.maxMarksForComponent,
-          judgeCount: cm.judgeCount,
-        })),
-      },
-    }
-  } catch (error) {
-    console.error('getTeamMarks error:', error)
-    return { success: false, error: 'Failed to fetch team marks' }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Get leaderboard data for public-facing views (migrated from api/marking/leaderboard GET)
-// ---------------------------------------------------------------------------
-
-export async function getLeaderboardData(eventId: string) {
-  if (!eventId) return { success: false, error: 'eventId required' }
-  const session = await getSession();
-  if (!session?.userId || (session.role !== Role.ADMIN && session.role !== Role.COORDINATOR)) {
-    return { success: false, error: 'Unauthorized to view leaderboard' }
-  }
-
-  try {
-    const criteria = await prisma.markingCriteria.findUnique({
-      where: { eventId },
-      include: {
-        components: {
-          orderBy: { order: 'asc' },
-          select: { id: true, name: true, order: true, weightPercentage: true, maxMarksForComponent: true },
-        },
-        teamMarks: {
-          where: { isSubmitted: true },
-          include: {
-            team: { select: { id: true, name: true, memberCount: true } },
-            componentMarks: {
-              include: { component: { select: { id: true, name: true } } },
-            },
-          },
-          orderBy: [{ totalMarks: 'desc' }, { createdAt: 'desc' }],
-        },
-      },
-    })
-
-    if (!criteria) return { success: false, error: 'No marking criteria found for this event' }
-
-    const leaderboard = criteria.teamMarks.map((tm, index) => ({
-      rank: index + 1,
-      teamId: tm.team.id,
-      teamName: tm.team.name,
-      memberCount: tm.team.memberCount,
-      totalMarks: Number(tm.totalMarks),
-      submittedAt: tm.submittedAt,
-      componentMarks: tm.componentMarks.map(cm => ({
-        componentId: cm.component.id,
-        componentName: cm.component.name,
-        averageMarks: Number(cm.averageMarks),
-        judgeCount: cm.judgeCount,
-      })),
-    }))
-
-    const resultPayload = {
-      eventId,
-      criteriaName: criteria.name,
-      maxMarks: criteria.maxMarks,
-      numberOfJudges: criteria.numberOfJudges,
-      components: criteria.components.map(c => ({
-        ...c,
-        weightPercentage: Number(c.weightPercentage),
-      })),
-      teams: leaderboard,
-      totalTeamsSubmitted: leaderboard.length,
-    };
-
-    return {
-      success: true,
-      leaderboard: resultPayload,
-    }
-  } catch (error) {
-    console.error('getLeaderboardData error:', error)
-    return { success: false, error: 'Failed to fetch leaderboard' }
-  }
-}
-

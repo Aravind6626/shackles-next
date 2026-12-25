@@ -34,14 +34,14 @@ export default function KitDistributionScanner() {
   }, [])
 
   const handleScan = async (result: any) => {
-    if (!result || scannerRef.current) return
+    const rawToken = result?.[0]?.rawValue?.trim()
+    if (!rawToken || scannerRef.current) return
 
     scannerRef.current = true
     setScannerEnabled(false)
     setMessage({ type: 'info', text: 'Processing QR code...' })
 
     try {
-      const rawToken = result[0].rawValue.trim()
       const res = await scanParticipantQR(rawToken)
 
       if (!res.success) {
@@ -164,14 +164,26 @@ export default function KitDistributionScanner() {
           <div className="relative aspect-square bg-gray-900 rounded-2xl overflow-hidden border-4 border-white shadow-2xl">
             <Scanner
               onScan={handleScan}
-              onError={(error) => console.error('QR Scanner error:', error)}
+              onError={(error) => {
+                console.error('QR Scanner error:', error)
+                setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Camera/scanner error' })
+              }}
+              formats={['qr_code']}
+              scanDelay={300}
+              allowMultiple={false}
+              sound={false}
               constraints={{ facingMode: 'environment' }}
               components={{}}
               styles={{
                 container: {
                   width: '100%',
                   height: '100%',
-                }
+                },
+                video: {
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                },
               }}
             />
             {/* Overlay */}

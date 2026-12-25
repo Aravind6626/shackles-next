@@ -14,7 +14,12 @@
     "db:migrate:prod": "prisma migrate deploy",
     "db:seed": "prisma db seed",
     "db:drift:check": "prisma migrate diff --from-migrations ./prisma/migrations --to-schema-datamodel ./prisma/schema.prisma --exit-code",
-    "db:seed:users": "tsx prisma/seed-users.ts"
+    "db:seed:users": "tsx prisma/seed-users.ts",
+    "rag:init": "tsx scripts/rag/init-schema.ts",
+    "rag:validate": "tsx scripts/rag/validate.ts",
+    "rag:ingest": "tsx scripts/rag/ingest.ts",
+    "rag:ingest:dry": "tsx scripts/rag/ingest.ts --dry-run",
+    "db:setup:prod": "prisma migrate deploy && tsx scripts/rag/init-schema.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.2",
@@ -43,6 +48,7 @@
     "react-hook-form": "^7.72.1",
     "sharp": "^0.35.6",
     "tailwind-merge": "^3.5.0",
+    "unpdf": "^3.1.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {

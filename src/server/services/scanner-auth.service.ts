@@ -6,7 +6,7 @@
  * Full implementation should validate that the current user has scanner access permissions.
  */
 
-import { auth } from "@/auth";
+import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 import { Permission } from "@/lib/permissions";
 
@@ -18,9 +18,9 @@ type ScannerAuthResult =
  * Verify that the current user has scanner actor permissions (ADMIN or COORDINATOR with SCAN_PARTICIPANT_QR permission)
  */
 export async function requireScannerActor(): Promise<ScannerAuthResult> {
-  const session = await auth();
+  const session = await getSession();
 
-  if (!session?.user?.id) {
+  if (!session?.userId) {
     return {
       ok: false,
       reason: "NOT_AUTHENTICATED",
@@ -30,7 +30,7 @@ export async function requireScannerActor(): Promise<ScannerAuthResult> {
 
   // Get user's role
   const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
+    where: { id: session.userId },
     select: {
       id: true,
       email: true,

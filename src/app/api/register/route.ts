@@ -7,10 +7,16 @@ import { BCRYPT_ROUNDS } from "@/lib/crypto-config";
 import { getActiveYear } from "@/lib/edition";
 import { resolvePassConfig } from "@/lib/pricing";
 import { indianPhoneSchema } from "@/lib/validation/phone";
+import { getRegistrationWindow } from "@/lib/registration-window";
 import { createRateLimiter, getClientIdentifier } from "@/lib/rate-limit";
 import {
+  MULTIPART_OVERHEAD_BYTES,
+  exceedsContentLength,
+} from "@/lib/request-guards";
+import {
   InvalidProofFileError,
-  deleteLocalPaymentProofBestEffort,
+  MAX_PAYMENT_PROOF_BYTES,
+  deleteStoredPaymentProofBestEffort,
   validateAndStorePaymentProof,
 } from "@/lib/payment-proof-upload";
 
@@ -19,7 +25,13 @@ export const runtime = "nodejs";
 const registerApiRateLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 30,
-  keyPrefix: "api:register",
+  keyPrefix: "api:register:ip",
+});
+
+const registerAccountRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 5,
+  keyPrefix: "api:register:account",
 });
 
 const RegisterPayloadSchema = z.object({
@@ -48,8 +60,23 @@ export async function POST(request: Request) {
     );
   }
 
+  const registrationWindow = getRegistrationWindow("online");
+  if (!registrationWindow.open) {
+    return NextResponse.json(
+      { error: registrationWindow.reason },
+      { status: 403 }
+    );
+  }
+
   let storedProofPath: string | null = null;
   try {
+    if (exceedsContentLength(request, MAX_PAYMENT_PROOF_BYTES + MULTIPART_OVERHEAD_BYTES)) {
+      return NextResponse.json(
+        { error: "Payment proof file is too large (max 4MB)." },
+        { status: 413 }
+      );
+    }
+
     const formData = await request.formData();
     const raw = {
       firstName: String(formData.get("firstName") ?? ""),
@@ -82,6 +109,14 @@ export async function POST(request: Request) {
 
     const data = parsed.data;
     const normalizedEmail = data.email.toLowerCase();
+
+    const accountRateLimit = await registerAccountRateLimiter.limit(normalizedEmail);
+    if (!accountRateLimit.success) {
+      return NextResponse.json(
+        { error: "Too many registration attempts. Please try again later." },
+        { status: 429 }
+      );
+    }
 
     const existingByEmail = await prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -137,7 +172,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: true }, { status: 201 });
   } catch (error) {
     if (storedProofPath) {
-      await deleteLocalPaymentProofBestEffort(storedProofPath);
+      await deleteStoredPaymentProofBestEffort(storedProofPath);
     }
 
     if (error instanceof InvalidProofFileError) {

@@ -10,6 +10,7 @@ export type InlineAttachment = {
 };
 
 const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+const supportEmail = process.env.SUPPORT_EMAIL || 'support@shackles.com';
 const resendApiKey = process.env.RESEND_API_KEY;
 const smtpHost = process.env.SMTP_HOST || '';
 const smtpPort = Number(process.env.SMTP_PORT || 587);
@@ -25,6 +26,40 @@ function escapeHtml(str: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
+}
+
+/**
+ * Shared mobile-responsive, table-based HTML email wrapper.
+ * Works consistently across Gmail mobile, Outlook, and Apple Mail.
+ */
+export function wrapEmailLayout(title: string, bodyHtml: string): string {
+  const safeSupportEmail = escapeHtml(supportEmail);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(title)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111827;-webkit-text-size-adjust:100%;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f3f4f6;">
+    <tr>
+      <td align="center" style="padding:20px 12px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px;width:100%;background-color:#ffffff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;">
+          <tr>
+            <td style="padding:24px 20px;">
+              ${bodyHtml}
+              <p style="margin:24px 0 0;padding-top:16px;border-top:1px solid #e5e7eb;font-size:12px;line-height:1.5;color:#6b7280;">
+                Questions? <a href="mailto:${safeSupportEmail}" style="color:#111827;text-decoration:underline;">${safeSupportEmail}</a>
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
 }
 
 // Lazy-create transporter only when first needed
@@ -138,16 +173,24 @@ export async function sendResetEmail(email: string, token: string): Promise<{ su
     console.log('-----------------');
   }
 
-  const html = `
-    <div style="font-family:sans-serif;padding:24px;max-width:480px">
-      <h2 style="margin-bottom:8px">Password Reset</h2>
-      <p>You requested a password reset for your Shackles Symposium account.</p>
-      <a href="${resetLink}"
-         style="display:inline-block;margin-top:16px;padding:10px 24px;background:#000;color:#fff;text-decoration:none;border-radius:6px">
-        Reset Password
-      </a>
-      <p style="margin-top:20px;font-size:12px;color:#666">This link expires in 15 minutes.</p>
-    </div>`;
+  const html = wrapEmailLayout(
+    'Reset Your Password — Shackles Symposium',
+    `<h2 style="margin:0 0 8px;font-size:22px;line-height:1.3;color:#111827;">Password Reset</h2>
+     <p style="margin:0;font-size:14px;line-height:1.6;color:#374151;">
+       You requested a password reset for your Shackles Symposium account.
+     </p>
+     <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px;">
+       <tr>
+         <td align="center" style="border-radius:8px;background-color:#111827;">
+           <a href="${escapeHtml(resetLink)}"
+              style="display:inline-block;padding:12px 24px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">
+             Reset Password
+           </a>
+         </td>
+       </tr>
+     </table>
+     <p style="margin:16px 0 0;font-size:12px;line-height:1.5;color:#6b7280;">This link expires in 15 minutes.</p>`
+  );
 
   try {
     return await sendEmailHybrid(email, 'Reset Your Password — Shackles Symposium', html);
@@ -183,26 +226,37 @@ export async function sendTeamInviteEmail(params: {
   const teamCode = escapeHtml(params.teamCode);
   const safeInviteLink = escapeHtml(inviteLink);
 
-  const html = `
-    <div style="font-family:sans-serif;padding:24px;max-width:480px">
-      <h2 style="margin-bottom:8px">You're invited to join a team!</h2>
-      <p><strong>${leaderName}</strong> has invited you to join team
-         <strong>${teamName}</strong> for <strong>${eventName}</strong>.</p>
-      <p style="margin-top:12px">
-        <span style="font-size:13px;color:#555">Team Code:</span><br>
-        <strong style="font-size:20px;letter-spacing:2px;font-family:monospace">${teamCode}</strong>
-      </p>
-      <p style="margin-top:8px;font-size:13px;color:#555">
-        Click the button below to open the event page. Log in and the invite will auto-apply.
-      </p>
-      <a href="${safeInviteLink}"
-         style="display:inline-block;margin-top:16px;padding:10px 24px;background:#000;color:#fff;text-decoration:none;border-radius:6px">
-        Join Team
-      </a>
-      <p style="margin-top:20px;font-size:12px;color:#666">
-        Invite expires at ${params.expiresAt.toUTCString()}.
-      </p>
-    </div>`;
+  const html = wrapEmailLayout(
+    `Team Invite: ${params.eventName} — Shackles`,
+    `<h2 style="margin:0 0 8px;font-size:22px;line-height:1.3;color:#111827;">You're invited to join a team!</h2>
+     <p style="margin:0;font-size:14px;line-height:1.6;color:#374151;">
+       <strong>${leaderName}</strong> has invited you to join team <strong>${teamName}</strong> for <strong>${eventName}</strong>.
+     </p>
+     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px;background-color:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;">
+       <tr>
+         <td align="center" style="padding:16px 14px;">
+           <p style="margin:0 0 6px;font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#6b7280;">Team Code</p>
+           <div style="display:inline-block;padding:8px 16px;background-color:#111827;color:#ffffff;border-radius:8px;font-family:Consolas,'Courier New',monospace;font-size:20px;font-weight:700;letter-spacing:2px;white-space:nowrap;">${teamCode}</div>
+         </td>
+       </tr>
+     </table>
+     <p style="margin:16px 0 0;font-size:13px;line-height:1.6;color:#4b5563;">
+       Click the button below to open the event page. Log in and the invite will auto-apply.
+     </p>
+     <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:14px;">
+       <tr>
+         <td align="center" style="border-radius:8px;background-color:#111827;">
+           <a href="${safeInviteLink}"
+              style="display:inline-block;padding:12px 24px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">
+             Join Team
+           </a>
+         </td>
+       </tr>
+     </table>
+     <p style="margin:16px 0 0;font-size:12px;line-height:1.5;color:#6b7280;">
+       Invite expires at ${params.expiresAt.toUTCString()}.
+     </p>`
+  );
 
   try {
     const result = await sendEmailHybrid(params.toEmail, `Team Invite: ${params.eventName} — Shackles`, html);

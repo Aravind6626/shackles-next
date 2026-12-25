@@ -2,7 +2,12 @@
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { Scanner } from "@yudiel/react-qr-scanner";
-import { processQRScanAction, scannerRegisterForEvent, scannerCreateTeam } from "@/server/actions/event-logistics";
+import {
+  processQRScanAction,
+  lookupScannerParticipant,
+  scannerRegisterForEvent,
+  scannerCreateTeam,
+} from "@/server/actions/event-logistics";
 import { CheckCircle2, UserPlus, X, Users } from "lucide-react";
 
 type FeedbackState = {
@@ -64,12 +69,15 @@ export default function ScannerWidget({ eventId, stationId = "WEB_SCANNER" }: { 
     setFeedback({ type: "processing", message: "DECRYPTING PAYLOAD..." });
 
     try {
-      const data = await processQRScanAction({
-        qrData: decodedText,
-        stationId: stationId || "WEB_SCANNER",
-        eventId,
-        operationType: operationTypeRef.current,
-      });
+      const data =
+        !eventId && operationTypeRef.current === "ATTENDANCE"
+          ? await lookupScannerParticipant({ qrData: decodedText })
+          : await processQRScanAction({
+              qrData: decodedText,
+              stationId: stationId || "WEB_SCANNER",
+              eventId,
+              operationType: operationTypeRef.current,
+            });
 
       if (!data.success) {
         setFeedback({ type: "error", message: data.error || "SCAN ERROR" });
@@ -78,11 +86,17 @@ export default function ScannerWidget({ eventId, stationId = "WEB_SCANNER" }: { 
         setFeedback({ type: "success", message: "PARTICIPANT FOUND" });
         setLastQrData(decodedText);
         setParticipantDetails({
-          userId: data.userId,
-          userName: data.userName,
+          userId: data.userId ?? "",
+          userName: data.userName ?? "PARTICIPANT",
           shacklesId: data.shacklesId,
-          registeredEvents: data.registeredEvents,
-          availableEvents: data.availableEvents,
+          registeredEvents: (data.registeredEvents ?? []).map((event) => ({
+            ...event,
+            type: event.type ?? "OTHER",
+          })),
+          availableEvents: (data.availableEvents ?? []).map((event) => ({
+            ...event,
+            type: event.type ?? "OTHER",
+          })),
         });
         return; // Don't auto-resume — wait for admin action
       } else if (data.message && data.message.toLowerCase().includes("already")) {
@@ -235,16 +249,30 @@ export default function ScannerWidget({ eventId, stationId = "WEB_SCANNER" }: { 
           <Scanner
             paused={isPaused}
             onScan={(result) => {
-              if (result && result.length > 0) {
-                handleScan(result[0].rawValue);
+              const rawValue = result?.[0]?.rawValue?.trim();
+              if (rawValue) {
+                handleScan(rawValue);
               }
             }}
-            allowMultiple={true}
-            scanDelay={500}
+            onError={(error) => {
+              console.error("QR Scanner error:", error);
+              setFeedback({
+                type: "error",
+                message: error instanceof Error ? error.message.toUpperCase() : "SCANNER ERROR",
+              });
+            }}
+            formats={["qr_code"]}
+            allowMultiple={false}
+            scanDelay={300}
+            sound={false}
             constraints={{ facingMode: "environment" }}
             components={{
               zoom: true,
               finder: true,
+            }}
+            styles={{
+              container: { width: "100%", height: "100%" },
+              video: { width: "100%", height: "100%", objectFit: "cover" },
             }}
           />
 

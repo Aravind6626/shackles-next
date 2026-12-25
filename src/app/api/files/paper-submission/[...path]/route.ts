@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { auth } from "@/auth";
+import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 
 const MIME_TYPES: Record<string, string> = {
@@ -23,8 +23,8 @@ export async function GET(
   try {
     const { path: rawSegments } = await params;
 
-    const session = await auth();
-    if (!session?.user?.id) {
+    const session = await getSession();
+    if (!session?.userId) {
       return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     }
 
@@ -63,7 +63,7 @@ export async function GET(
 
     const { eventId, teamId } = submission;
 
-    const userRole = session.user.role;
+    const userRole = session.role;
     if (userRole === "ADMIN") {
       // Allowed
     } else if (userRole === "COORDINATOR" || userRole === "VOLUNTEER") {
@@ -71,7 +71,7 @@ export async function GET(
       const assignment = await prisma.eventStaffAssignment.findFirst({
         where: {
           eventId,
-          userId: session.user.id,
+          userId: session.userId,
           staffRole: userRole === "COORDINATOR" ? "COORDINATOR" : "VOLUNTEER",
         },
         select: { id: true },
@@ -83,7 +83,7 @@ export async function GET(
       const registration = await prisma.eventRegistration.findUnique({
         where: {
           userId_eventId: {
-            userId: session.user.id,
+            userId: session.userId,
             eventId,
           },
         },

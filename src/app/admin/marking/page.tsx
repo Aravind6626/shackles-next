@@ -36,13 +36,29 @@ export default async function AdminMarkingPage({
       );
     }
     await requireEventStaff(activeEventId, "MANAGE_SCORES");
+
+    // Prevent a coordinator from opening the leaderboard modal for an event
+    // they are not assigned to via a crafted query string.
+    if (leaderboardEventId && leaderboardEventId !== activeEventId) {
+      await requireEventStaff(leaderboardEventId, "MANAGE_SCORES");
+    }
   }
 
   const activeYear = getActiveYear();
+  const requestedEventIds = Array.from(
+    new Set(
+      [activeEventId, leaderboardEventId].filter(
+        (value): value is string => Boolean(value)
+      )
+    )
+  );
   const events = await prisma.event.findMany({
     where: {
       year: activeYear,
       isActive: true,
+      // Non-admins only ever need the events referenced in the request, and
+      // requireEventStaff above has already verified their assignment.
+      ...(isAdmin ? {} : { id: { in: requestedEventIds } }),
     },
     select: {
       id: true,
@@ -143,13 +159,19 @@ export default async function AdminMarkingPage({
                         href={`/admin/marking?scoring=${event.id}`}
                         className="px-3 py-2 rounded-md bg-violet-100 text-violet-800 text-sm font-semibold hover:bg-violet-200 transition-colors"
                       >
-                        Scoring Setup
+                        Setup Criteria
+                      </Link>
+                      <Link
+                        href={`/admin/marking/allocate?eventId=${event.id}`}
+                        className="px-3 py-2 rounded-md bg-blue-100 text-blue-800 text-sm font-semibold hover:bg-blue-200 transition-colors"
+                      >
+                        Enter Marks
                       </Link>
                       <Link
                         href={`/admin/marking?leaderboard=${event.id}`}
                         className="px-3 py-2 rounded-md bg-lime-100 text-lime-800 text-sm font-semibold hover:bg-lime-200 transition-colors"
                       >
-                        Live Leaderboard
+                        Leaderboard
                       </Link>
                     </div>
                   </div>

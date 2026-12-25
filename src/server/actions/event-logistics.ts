@@ -7,27 +7,104 @@ import { logAdminAudit } from "@/lib/admin-audit";
 import { getSession, checkCanManageRegistrations, checkEventStaff } from "@/lib/session";
 import { createRateLimiter } from "@/lib/rate-limit";
 import {
-  addMemberToTeamEvent,
   bulkRegisterTeamByShacklesIds,
-  completeExistingTeamRegistration,
   normalizeShacklesId,
   normalizeTeamName,
+  generateUniqueJoinCode,
   generateUniqueTeamCode,
-  parseUniqueShacklesIds,
 } from "@/server/services/team-registration.service";
-import { runSerializableTransaction } from "@/server/services/transaction.service";
 import { decodeQrPayload } from "@/server/services/qr.service";
 import { processQRScan } from "@/server/services/qr-management.service";
-import { canAccessEventCategory, ensureNoTimeClash } from "@/server/services/registration-helpers.service";
 import { executeSafeAction } from "@/lib/safe-action";
 import { Permission } from "@/lib/permissions";
-import { Role, TeamMemberRole } from "@prisma/client";
+import { Role, TeamMemberRole, TeamStatus } from "@prisma/client";
+
+type SessionContext = NonNullable<Awaited<ReturnType<typeof getSession>>>;
+
+export type ScannerScanResponse = {
+  success: boolean;
+  userId?: string;
+  shacklesId?: string;
+  userName?: string;
+  message?: string;
+  error?: string;
+  registeredEvents?: Array<{ id: string; name: string; type: string | null; attended: boolean }>;
+  availableEvents?: Array<{
+    id: string;
+    name: string;
+    type: string | null;
+    participationMode?: string;
+    minTeamSize?: number | null;
+    maxTeamSize?: number | null;
+  }>;
+};
+
+async function getActiveEventById(eventId: string) {
+  return prisma.event.findFirst({
+    where: { id: eventId, year: getActiveYear(), isActive: true },
+    select: { id: true, name: true, participationMode: true },
+  });
+}
+
+async function getActiveEventByName(eventName: string) {
+  const normalizedName = eventName.trim();
+  if (!normalizedName) return null;
+  return prisma.event.findFirst({
+    where: {
+      name: { equals: normalizedName, mode: "insensitive" },
+      year: getActiveYear(),
+      isActive: true,
+    },
+    select: { id: true, name: true, participationMode: true },
+  });
+}
+
+async function assertEventStaffAccess(eventId: string, permission: Permission) {
+  const event = await getActiveEventById(eventId);
+  if (!event) {
+    throw new Error("Event not found for the active year.");
+  }
+  const access = await checkEventStaff(event.id, permission);
+  if (!access.allowed) {
+    throw new Error(access.error || "Not authorized for this event.");
+  }
+  return event;
+}
+
+/**
+ * Kit issuance is a global station operation, but non-admin staff must still be
+ * assigned to a kit station event (either the supplied event or KIT DISTRIBUTION).
+ */
+async function assertKitStationAccess(session: SessionContext, eventId?: string) {
+  if (session.role === Role.ADMIN) return;
+
+  const event = eventId
+    ? await getActiveEventById(eventId)
+    : await prisma.event.findFirst({
+        where: {
+          name: { equals: "KIT DISTRIBUTION", mode: "insensitive" },
+          year: getActiveYear(),
+          isActive: true,
+        },
+        select: { id: true, name: true, participationMode: true },
+      });
+
+  if (!event) {
+    throw new Error(eventId ? "Event not found for the active year." : "No active kit distribution station found.");
+  }
+
+  const access = await checkEventStaff(event.id, Permission.SCAN_KIT);
+  if (!access.allowed) {
+    throw new Error(access.error || "Not authorized for kit distribution.");
+  }
+}
 
 // --- 1. SCAN LOGIC (For Volunteers) ---
 // Input: Scanned QR Token string
 // Output: Safe User Details + Event Status
-export async function scanParticipantQR(token: string) {
-  return executeSafeAction({ permission: Permission.SCAN_ATTENDANCE }, async () => {
+export async function scanParticipantQR(token: string, eventId?: string) {
+  return executeSafeAction({ permission: Permission.SCAN_KIT }, async (session) => {
+    await assertKitStationAccess(session, eventId);
     const activeYear = getActiveYear();
     const decoded = decodeQrPayload(token);
     if (decoded.type !== "USER") {
@@ -74,46 +151,10 @@ export async function scanParticipantQR(token: string) {
   });
 }
 
-export async function scanParticipantByShacklesId(shacklesId: string) {
-  return executeSafeAction({ permission: Permission.SCAN_ATTENDANCE }, async (session) => {
-    const normalized = shacklesId.trim();
-    if (!normalized) {
-      throw new Error("Shackles ID is required");
-    }
-
-    const user = await prisma.user.findUnique({
-      where: { shacklesId: normalized },
-      include: {
-        registrations: {
-          include: { event: true }
-        }
-      }
-    });
-
-    if (!user) {
-      throw new Error("Participant not found for Shackles ID");
-    }
-
-    return {
-      id: user.id,
-      shacklesId: user.shacklesId,
-      firstName: user.firstName,
-      role: user.role,
-      kitStatus: user.kitStatus,
-      registrationType: user.registrationType,
-      events: user.registrations.map((r: any) => ({
-        eventName: r.event.name,
-        attended: r.attended,
-        teamName: r.teamName,
-        memberRole: r.memberRole
-      }))
-    };
-  })
-}
-
 // --- 2. KIT DISTRIBUTION ---
-export async function updateKitStatus(userId: string) {
+export async function updateKitStatus(userId: string, eventId?: string) {
   return executeSafeAction({ permission: Permission.SCAN_KIT }, async (session) => {
+    await assertKitStationAccess(session, eventId);
     const activeYear = getActiveYear();
 
     await prisma.$transaction(async (tx) => {
@@ -142,13 +183,23 @@ export async function updateKitStatus(userId: string) {
       }
     });
 
+    await logAdminAudit({
+      action: "KIT_ISSUED",
+      actorId: session.userId,
+      actorEmail: session.email || undefined,
+      target: userId,
+      status: "SUCCESS",
+      details: { userId },
+    });
+
     revalidatePath("/admin");
     return { message: "Kit Issued Successfully" };
   });
 }
 
-export async function getKitsIssuedCount() {
-  return executeSafeAction({ permission: Permission.SCAN_KIT }, async () => {
+export async function getKitsIssuedCount(eventId?: string) {
+  return executeSafeAction({ permission: Permission.SCAN_KIT }, async (session) => {
+    await assertKitStationAccess(session, eventId);
     const count = await prisma.user.count({
       where: {
         kitStatus: "ISSUED",
@@ -158,169 +209,23 @@ export async function getKitsIssuedCount() {
   });
 }
 
-// --- 3. EVENT ATTENDANCE ---
-export async function markEventAttendance(userId: string, eventName: string) {
-  return executeSafeAction({ permission: Permission.SCAN_ATTENDANCE }, async (session) => {
-    const activeYear = getActiveYear();
-
-    const event = await prisma.event.findFirst({
-      where: {
-        name: { equals: eventName, mode: "insensitive" },
-        year: activeYear,
-        isActive: true,
-      },
-    });
-    if (!event) throw new Error("Event not found");
-
-    const staffCheck = await checkEventStaff(event.id, Permission.SCAN_ATTENDANCE);
-    if (!staffCheck.allowed) {
-      throw new Error(staffCheck.error || "Not authorized to mark attendance for this event.");
-    }
-
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { payment: { select: { status: true, year: true } } },
-    });
-    if (!user || user.payment?.status !== "VERIFIED" || user.payment?.year !== activeYear) {
-      throw new Error("Only payment-verified participants can be marked present.");
-    }
-
-    const registration = await prisma.eventRegistration.findUnique({
-      where: {
-        userId_eventId: {
-          userId,
-          eventId: event.id,
-        },
-      },
-      include: { team: { select: { status: true } } },
-    });
-
-    if (!registration) {
-      throw new Error(`User is not registered for ${eventName}. Please register first.`);
-    }
-    if (registration.teamId && registration.team?.status !== "LOCKED") {
-      throw new Error("Team registration must be locked before marking attendance.");
-    }
-    if (registration.attended) {
-      return { message: "Already marked present." };
-    }
-
-    await prisma.eventRegistration.update({
-      where: { id: registration.id },
-      data: {
-        attended: true,
-        attendedAt: new Date(),
-        stationId: `STAFF:${session.userId}`,
-      },
-    });
-
-    return { message: `Marked present for ${eventName}` };
-  });
-}
-
-// --- 4. QUICK REGISTRATION (On-Spot) ---
-export async function quickRegisterForEvent(userId: string, eventName: string) {
-  return executeSafeAction({ permission: Permission.ONSPOT_INDIVIDUAL_REG }, async (session) => {
-    const activeYear = getActiveYear();
-
-    return await runSerializableTransaction(prisma, async (tx) => {
-      const user = await tx.user.findUnique({
-        where: { id: userId },
-        include: { payment: true },
-      });
-      if (!user) throw new Error("User not found");
-      if (user.payment?.status !== "VERIFIED" || user.payment?.year !== activeYear) {
-        throw new Error("Only verified users can be registered.");
-      }
-
-      const event = await tx.event.findFirst({
-        where: {
-          name: { equals: eventName, mode: "insensitive" },
-          year: activeYear,
-          isActive: true,
-        },
-      });
-      if (!event) throw new Error("Event not found");
-
-      if (session.role !== "ADMIN") {
-        const assignment = await tx.eventStaffAssignment.findFirst({
-          where: {
-            eventId: event.id,
-            userId: session.userId,
-            staffRole: session.role === "COORDINATOR" ? "COORDINATOR" : "VOLUNTEER",
-          },
-          select: { id: true },
-        });
-        if (!assignment) {
-          throw new Error("Not assigned to this event.");
-        }
-      }
-
-      if (event.participationMode === "TEAM") {
-        throw new Error("Team events require full team registration flow with leader assignment.");
-      }
-
-      if (user.payment.packageType && !canAccessEventCategory(user.payment.packageType, event.category)) {
-        throw new Error("Participant package does not include this event category.");
-      }
-
-      await ensureNoTimeClash(tx, userId, event.id, activeYear);
-
-      await tx.$executeRaw`SELECT id FROM "Event" WHERE id = ${event.id} FOR UPDATE`;
-      const participantCount = await tx.eventRegistration.count({ where: { eventId: event.id } });
-
-      if (event.maxParticipants != null && participantCount + 1 > event.maxParticipants) {
-        throw new Error("Event is full");
-      }
-
-      await tx.eventRegistration.create({
-        data: {
-          userId,
-          eventId: event.id,
-          teamSize: 1,
-          attended: true,
-          attendedAt: new Date(),
-          year: activeYear,
-          source: "ON_SPOT",
-          stationId: `STAFF:${session.userId}`,
-        },
-      });
-
-      return { message: `Successfully registered & marked present for ${eventName}` };
-    });
-  });
-}
-
-// --- 5. GET ALL EVENTS ---
-export async function getAvailableEvents() {
-  try {
-    const activeYear = getActiveYear();
-
-    return await prisma.event.findMany({
-      where: {
-        year: activeYear,
-        isActive: true,
-      },
-      select: {
-        name: true,
-        type: true,
-        dayLabel: true,
-        maxParticipants: true,
-        participationMode: true,
-        teamMinSize: true,
-        teamMaxSize: true,
-      }
-    });
-  } catch {
-    return [];
-  }
-}
-
 export async function getScannerJoinableTeams(input: {
   eventName: string;
   query?: string;
 }) {
   try {
+    const session = await getSession();
+    if (!session?.userId) {
+      return [] as Array<{
+        id: string;
+        name: string;
+        teamCode: string;
+        memberCount: number;
+        maxTeamSize: number;
+        hasCapacity: boolean;
+      }>;
+    }
+
     const activeYear = getActiveYear();
     const normalizedEventName = input.eventName.trim();
     const trimmedQuery = (input.query || '').trim();
@@ -352,6 +257,9 @@ export async function getScannerJoinableTeams(input: {
     });
 
     if (!event) return [];
+
+    const staffAccess = await checkEventStaff(event.id, Permission.ONSPOT_TEAM_REG);
+    if (!staffAccess.allowed) return [];
 
     const teams = await prisma.team.findMany({
       where: {
@@ -392,104 +300,8 @@ export async function getScannerJoinableTeams(input: {
   }
 }
 
-export async function scannerRegisterTeamMember(userId: string, eventName: string, teamName: string) {
-  return executeSafeAction({ permission: Permission.ONSPOT_TEAM_REG }, async (session) => {
-    const result = await runSerializableTransaction(prisma, async (tx) => addMemberToTeamEvent({
-      db: tx,
-      userId,
-      eventName,
-      teamName,
-      stationId: selectedStationId(eventName),
-    }));
-
-    if (!result.success) throw new Error(result.error || "Team registration failed");
-
-    revalidatePath("/admin/event-registrations");
-    revalidatePath("/admin/events");
-    revalidatePath("/admin/adminDashboard");
-    revalidatePath("/events");
-    revalidatePath("/workshops");
-
-    return result;
-  })
-}
-
-export async function scannerCompleteTeamRegistration(eventName: string, teamName: string, leaderUserId?: string) {
-  return executeSafeAction({ permission: Permission.ONSPOT_TEAM_REG }, async (session) => {
-    const result = await runSerializableTransaction(prisma, async (tx) => completeExistingTeamRegistration({
-      db: tx,
-      eventName,
-      teamName,
-      leaderUserId,
-    }));
-
-    if (!result.success) throw new Error(result.error || "Unable to complete team registration");
-
-    revalidatePath("/admin/event-registrations");
-    revalidatePath("/admin/events");
-    revalidatePath("/admin/adminDashboard");
-    revalidatePath("/events");
-    revalidatePath("/workshops");
-
-    return result;
-  })
-}
-
 function selectedStationId(eventName: string) {
   return `SCANNER:${eventName.trim().toUpperCase().replace(/\s+/g, "_")}`;
-}
-
-async function logScannerBulkAudit(input: {
-  status: "SUCCESS" | "FAILED";
-  target: string;
-  details: Record<string, unknown>;
-}) {
-  const session = await getSession();
-  const actorId = typeof session?.userId === "string" ? session.userId : "unknown";
-  
-  let actorEmail: string | null = null;
-  if (actorId !== "unknown") {
-    const actor = await prisma.user.findUnique({
-      where: { id: actorId },
-      select: { email: true },
-    });
-    actorEmail = actor?.email ?? null;
-  }
-
-  await logAdminAudit({
-    action: "SCANNER_TEAM_BULK_REGISTER",
-    actorId,
-    actorEmail,
-    target: input.target,
-    status: input.status,
-    details: input.details,
-  });
-}
-
-export async function getScannerBulkTeamFlowStatus() {
-  return {
-    enabled: true,
-  };
-}
-
-export async function getScannerStepStatus(token: string) {
-  const scanned = await scanParticipantQR(token);
-  if (!scanned.success) {
-    return {
-      success: false,
-      error: scanned.error || "Unable to resolve participant.",
-    };
-  }
-
-  const participant = scanned.data;
-  return {
-    success: true,
-    data: {
-      participant,
-      availableFunctions: ["MARK_ATTENDANCE", "ISSUE_KIT", "QUICK_REGISTER", "TEAM_REGISTRATION"],
-      bulkFlowEnabled: true,
-    },
-  };
 }
 
 export async function validateTeamRegistration(input: {
@@ -500,8 +312,17 @@ export async function validateTeamRegistration(input: {
   operationId?: string;
 }) {
   const session = await getSession();
-  if (!session?.userId || (session.role !== 'ADMIN' && session.role !== 'COORDINATOR')) {
+  if (!session?.userId) {
     return { success: false, reason: "UNAUTHORIZED", error: "Unauthorized access" };
+  }
+
+  const event = await getActiveEventByName(input.eventName);
+  if (!event) {
+    return { success: false, reason: "EVENT_NOT_FOUND", error: "Event not found." };
+  }
+  const access = await checkEventStaff(event.id, Permission.ONSPOT_TEAM_REG);
+  if (!access.allowed) {
+    return { success: false, reason: "UNAUTHORIZED", error: access.error || "Unauthorized access" };
   }
 
   let validationResult: Awaited<ReturnType<typeof bulkRegisterTeamByShacklesIds>> | null = null;
@@ -546,200 +367,6 @@ export async function validateTeamRegistration(input: {
   return validationResult;
 }
 
-export async function lockTeamAfterRegistration(input: {
-  eventName: string;
-  teamName: string;
-  leaderUserId?: string;
-}) {
-  return scannerCompleteTeamRegistration(input.eventName, input.teamName, input.leaderUserId);
-}
-
-export async function scannerBulkRegisterTeam(input: {
-  eventName: string;
-  teamName: string;
-  memberShacklesIds: string[];
-  leaderShacklesId?: string;
-  lockTeam?: boolean;
-  operationId?: string;
-}) {
-  const session = await getSession();
-  if (!session?.userId || (session.role !== 'ADMIN' && session.role !== 'COORDINATOR')) {
-    return { success: false, reason: "UNAUTHORIZED", error: "Unauthorized access" };
-  }
-
-  try {
-    const normalizedIds = parseUniqueShacklesIds(Array.isArray(input.memberShacklesIds) ? input.memberShacklesIds : []);
-    if (normalizedIds.length === 0) {
-      return { success: false, reason: "INVALID_INPUT", error: "Enter at least one Shackles ID." };
-    }
-
-    const leaderShacklesId = normalizeShacklesId(input.leaderShacklesId || normalizedIds[0] || "");
-    const result = await runSerializableTransaction(prisma, async (tx) => bulkRegisterTeamByShacklesIds({
-      db: tx,
-      eventName: input.eventName,
-      teamName: input.teamName,
-      shacklesIds: normalizedIds,
-      leaderShacklesId,
-      stationId: selectedStationId(input.eventName),
-      operationId: input.operationId,
-      lockTeam: Boolean(input.lockTeam),
-      markAttended: false,
-    }), {
-      maxRetries: 5,
-    });
-
-    if (!result.success) {
-      await logScannerBulkAudit({
-        status: "FAILED",
-        target: input.eventName,
-        details: {
-          reason: result.reason,
-          error: result.error,
-          teamName: input.teamName,
-          lockTeam: Boolean(input.lockTeam),
-          memberCount: normalizedIds.length,
-          ...(result.details ? { serviceDetails: result.details } : {}),
-        },
-      });
-
-      return {
-        success: false,
-        reason: result.reason,
-        error: result.error,
-        details: result.details,
-      };
-    }
-
-    revalidatePath("/admin/event-registrations");
-    revalidatePath("/admin/events");
-    revalidatePath("/admin/adminDashboard");
-    revalidatePath("/events");
-    revalidatePath("/workshops");
-
-    await logScannerBulkAudit({
-      status: "SUCCESS",
-      target: input.eventName,
-      details: {
-        teamName: input.teamName,
-        lockTeam: Boolean(input.lockTeam),
-        memberCount: normalizedIds.length,
-        leaderShacklesId,
-      },
-    });
-
-    return result;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error("[scannerBulkRegisterTeam]", msg);
-
-    await logScannerBulkAudit({
-      status: "FAILED",
-      target: input.eventName,
-      details: {
-        reason: "SYSTEM_ERROR",
-        error: msg,
-        teamName: input.teamName,
-        lockTeam: Boolean(input.lockTeam),
-        submittedMemberCount: Array.isArray(input.memberShacklesIds) ? input.memberShacklesIds.length : 0,
-      },
-    });
-
-    return { success: false, reason: "SYSTEM_ERROR", error: `Team registration failed: ${msg}` };
-  }
-}
-
-export async function registerCurrentUserForEvent(eventName: string) {
-  try {
-    const activeYear = getActiveYear();
-
-    const session = await getSession();
-    if (!session?.userId) {
-      return { success: false, error: "Please login to continue." };
-    }
-
-    const user = await prisma.user.findUnique({
-      where: { id: String(session.userId) },
-      include: { payment: true },
-    });
-
-    if (!user) {
-      return { success: false, error: "User not found." };
-    }
-
-    if (user.payment?.status !== "VERIFIED") {
-      return { success: false, error: "Only verified users can register for events." };
-    }
-
-    const event = await prisma.event.findFirst({
-      where: {
-        name: { equals: eventName, mode: "insensitive" },
-        year: activeYear,
-        isActive: true,
-      },
-    });
-
-    if (!event) {
-      return { success: false, error: "Event is not available." };
-    }
-
-    const existing = await prisma.eventRegistration.findUnique({
-      where: {
-        userId_eventId: {
-          userId: user.id,
-          eventId: event.id,
-        },
-      },
-    });
-
-    if (existing) {
-      return { success: true, message: "Already registered for this event." };
-    }
-
-    const currentCount = await prisma.eventRegistration.count({ where: { eventId: event.id } });
-    if (event.maxTeams != null && currentCount >= event.maxTeams) {
-      return { success: false, error: "Team slots are full." };
-    }
-
-    if (event.participationMode === "TEAM") {
-      return {
-        success: false,
-        error: "This is a team event. Please register with your team and leader.",
-      };
-    }
-
-    const participants = await prisma.eventRegistration.findMany({
-      where: { eventId: event.id },
-      select: { teamId: true, teamSize: true },
-    });
-    const participantCount = participants.reduce((sum: any, registration: any) => {
-      return sum + (registration.teamId ? 1 : registration.teamSize || 1);
-    }, 0);
-
-    if (event.maxParticipants != null && participantCount + 1 > event.maxParticipants) {
-      return { success: false, error: "This event is full." };
-    }
-
-    await prisma.eventRegistration.create({
-      data: {
-        userId: user.id,
-        eventId: event.id,
-        teamSize: 1,
-      },
-    });
-
-    revalidatePath("/userDashboard");
-    revalidatePath("/admin/events");
-    revalidatePath("/admin/event-registrations");
-    revalidatePath("/admin/adminDashboard");
-
-    return { success: true, message: "Registered successfully." };
-  } catch {
-    return { success: false, error: "Registration failed" };
-  }
-}
-
-
-// ---------------------------------------------------------------------------
 // Admin: Change Team Leader (migrated from api/admin/event-registrations/change-leader)
 // ---------------------------------------------------------------------------
 
@@ -772,10 +399,10 @@ export async function changeTeamLeader(input: {
 
   const team = await prisma.team.findUnique({
     where: { id: teamId },
-    select: { id: true, leaderUserId: true, members: { select: { userId: true } } },
+    select: { id: true, eventId: true, leaderUserId: true, members: { select: { userId: true } } },
   });
 
-  if (!team) return { success: false, error: "Team not found." };
+  if (!team || team.eventId !== eventId) return { success: false, error: "Team not found." };
 
   const isMember = team.members.some((m: any) => m.userId === newLeaderUserId);
   if (!isMember) return { success: false, error: "Selected user is not a member of this team." };
@@ -836,10 +463,12 @@ export async function deleteTeamMember(input: {
 
   const registration = await prisma.eventRegistration.findUnique({
     where: { id: registrationId },
-    select: { id: true, teamId: true, userId: true, memberRole: true },
+    select: { id: true, eventId: true, teamId: true, userId: true, memberRole: true },
   });
 
-  if (!registration) return { success: false, error: "Registration not found." };
+  if (!registration || registration.eventId !== eventId) {
+    return { success: false, error: "Registration not found." };
+  }
 
   await prisma.$transaction(async (tx: any) => {
     await tx.eventRegistration.delete({ where: { id: registration.id } });
@@ -925,8 +554,10 @@ export async function deleteTeam(input: {
     return { success: false, error: "Too many attempts. Please try again later." };
   }
 
-  const existingTeam = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true } });
-  if (!existingTeam) return { success: false, error: "Team not found." };
+  const existingTeam = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, eventId: true } });
+  if (!existingTeam || existingTeam.eventId !== eventId) {
+    return { success: false, error: "Team not found." };
+  }
 
   await prisma.$transaction(async (tx: any) => {
     await tx.eventRegistration.deleteMany({ where: { teamId } });
@@ -972,6 +603,14 @@ export async function lockTeamByAdmin(input: {
     return { success: false, error: "Too many attempts. Please try again later." };
   }
 
+  const existingTeam = await prisma.team.findUnique({
+    where: { id: teamId },
+    select: { id: true, eventId: true },
+  });
+  if (!existingTeam || existingTeam.eventId !== eventId) {
+    return { success: false, error: "Team not found." };
+  }
+
   const { lockTeam } = await import("@/server/services/team-operations.service");
 
   const result = await lockTeam({
@@ -996,6 +635,173 @@ export async function lockTeamByAdmin(input: {
 }
 
 // ---------------------------------------------------------------------------
+// Admin: Unlock Team (ADMIN only — leaders cannot unlock a locked team)
+// ---------------------------------------------------------------------------
+
+const unlockTeamRateLimiter = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  maxRequests: 20,
+  keyPrefix: "action:admin:unlock-team",
+});
+
+export async function unlockTeamByAdmin(input: {
+  teamId: string;
+  eventId: string;
+}): Promise<{ success: boolean; error?: string; joinCode?: string }> {
+  const { teamId, eventId } = input;
+
+  if (!eventId) return { success: false, error: "Event ID is required." };
+  if (!teamId) return { success: false, error: "Team ID is required." };
+
+  const session = await getSession();
+  if (!session || session.role !== Role.ADMIN) {
+    return { success: false, error: "Only an admin can unlock a locked team." };
+  }
+
+  const rl = await unlockTeamRateLimiter.limit(`admin:unlock-team:${session.userId}`);
+  if (!rl.success) {
+    return { success: false, error: "Too many attempts. Please try again later." };
+  }
+
+  const existingTeam = await prisma.team.findUnique({
+    where: { id: teamId },
+    select: { id: true, name: true, eventId: true, status: true },
+  });
+  if (!existingTeam || existingTeam.eventId !== eventId) {
+    return { success: false, error: "Team not found." };
+  }
+  if (existingTeam.status !== TeamStatus.LOCKED) {
+    return { success: false, error: "Team is not locked." };
+  }
+
+  const joinCode = await prisma.$transaction(async (tx) => {
+    const newJoinCode = await generateUniqueJoinCode(tx);
+    await tx.team.update({
+      where: { id: teamId },
+      data: {
+        status: TeamStatus.OPEN,
+        lockedAt: null,
+        lockedBy: null,
+        joinCode: newJoinCode,
+        joinCodeExpiresAt: null,
+      },
+    });
+    return newJoinCode;
+  });
+
+  await logAdminAudit({
+    action: "TEAM_UNLOCKED_BY_ADMIN",
+    actorId: session.userId,
+    actorEmail: session.email || undefined,
+    status: "SUCCESS",
+    details: { teamId, teamName: existingTeam.name, eventId },
+  });
+
+  revalidatePath("/admin/event-registrations", "layout");
+  revalidatePath(`/admin/event-registrations/${eventId}`);
+  revalidatePath("/admin/events");
+  revalidatePath("/admin/adminDashboard");
+  revalidatePath("/userDashboard");
+  revalidatePath("/events");
+  revalidatePath("/workshops");
+
+  return { success: true, joinCode };
+}
+
+// ---------------------------------------------------------------------------
+// Scanner: Read-only participant lookup (ADMIN generic scanner)
+// ---------------------------------------------------------------------------
+
+export async function lookupScannerParticipant(input: { qrData: string }): Promise<ScannerScanResponse> {
+  const response = await executeSafeAction(
+    { permission: Permission.SCAN_ATTENDANCE, roles: [Role.ADMIN] },
+    async () => {
+      const qrData = input.qrData?.trim();
+      if (!qrData) {
+        throw new Error("QR data is required.");
+      }
+
+      const activeYear = getActiveYear();
+      let decoded: ReturnType<typeof decodeQrPayload>;
+      try {
+        decoded = decodeQrPayload(qrData);
+      } catch (error) {
+        throw new Error(error instanceof Error ? error.message : "Invalid QR code.");
+      }
+
+      if (decoded.type !== "USER") {
+        throw new Error("Invalid QR type. Must be a user QR.");
+      }
+      if (decoded.y !== activeYear) {
+        throw new Error(`QR code is from ${decoded.y}, not the current year (${activeYear}).`);
+      }
+
+      const user = await prisma.user.findUnique({
+        where: { qrToken: decoded.uid },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          shacklesId: true,
+          qrTokenExpiry: true,
+          payment: { select: { status: true, year: true } },
+        },
+      });
+
+      if (!user) throw new Error("QR token not found or invalid.");
+      if (user.qrTokenExpiry && user.qrTokenExpiry.getTime() < Date.now()) {
+        throw new Error("QR token has expired.");
+      }
+      if (user.payment?.status !== "VERIFIED" || user.payment?.year !== activeYear) {
+        throw new Error("Payment not verified for current year.");
+      }
+
+      const allEvents = await prisma.event.findMany({
+        where: { year: activeYear, isActive: true },
+        select: { id: true, name: true, type: true, participationMode: true, teamMinSize: true, teamMaxSize: true },
+      });
+      const userRegistrations = await prisma.eventRegistration.findMany({
+        where: { userId: user.id },
+        select: { eventId: true, attended: true },
+      });
+      const registrationByEventId = new Map(userRegistrations.map((r) => [r.eventId, r]));
+      const registeredEvents = allEvents
+        .filter((event) => registrationByEventId.has(event.id))
+        .map((event) => ({
+          id: event.id,
+          name: event.name,
+          type: event.type,
+          attended: registrationByEventId.get(event.id)?.attended ?? false,
+        }));
+      const availableEvents = allEvents
+        .filter((event) => !registrationByEventId.has(event.id))
+        .map((event) => ({
+          id: event.id,
+          name: event.name,
+          type: event.type,
+          participationMode: event.participationMode,
+          minTeamSize: event.teamMinSize,
+          maxTeamSize: event.teamMaxSize,
+        }));
+
+      return {
+        success: true,
+        userId: user.id,
+        userName: `${user.firstName} ${user.lastName}`.trim(),
+        shacklesId: user.shacklesId || undefined,
+        registeredEvents,
+        availableEvents,
+      };
+    }
+  );
+
+  if (!response.success) {
+    return { success: false, error: response.error };
+  }
+  return response.data;
+}
+
+// ---------------------------------------------------------------------------
 // Scanner: Process QR Scan (migrated from api/scanner/qr-scan)
 // ---------------------------------------------------------------------------
 
@@ -1004,35 +810,47 @@ export async function processQRScanAction(input: {
   stationId: string;
   eventId?: string;
   operationType: string;
-}): Promise<any> {
+}): Promise<ScannerScanResponse> {
   const { qrData, stationId, eventId, operationType } = input;
 
-  if (!qrData || !stationId || !operationType) {
+  if (!qrData?.trim() || !stationId?.trim() || !operationType) {
     return { success: false, error: "Missing required fields" };
   }
 
-  const requiredPermission: Permission = operationType === 'KIT' ? Permission.SCAN_KIT : Permission.SCAN_ATTENDANCE;
-
-  if (eventId) {
-    const { allowed, error } = await checkEventStaff(eventId, requiredPermission);
-    if (!allowed) {
-      return { success: false, error: error || "Forbidden" };
-    }
+  if (operationType !== "ATTENDANCE" && operationType !== "KIT") {
+    return { success: false, error: "Invalid scan operation type." };
   }
 
-  try {
-    const result = await processQRScan(prisma, {
+  const requiredPermission: Permission =
+    operationType === "KIT" ? Permission.SCAN_KIT : Permission.SCAN_ATTENDANCE;
+
+  const response = await executeSafeAction({ permission: requiredPermission }, async (session) => {
+    if (operationType === "ATTENDANCE") {
+      if (!eventId?.trim()) {
+        throw new Error("An event is required to mark attendance.");
+      }
+      await assertEventStaffAccess(eventId, Permission.SCAN_ATTENDANCE);
+    } else if (eventId?.trim()) {
+      await assertEventStaffAccess(eventId, Permission.SCAN_KIT);
+    } else {
+      await assertKitStationAccess(session);
+    }
+
+    return processQRScan(prisma, {
       qrData,
       stationId,
-      eventId,
-      operationType: operationType as "ATTENDANCE" | "KIT" | "OTHER",
+      eventId: eventId?.trim() || undefined,
+      operationType,
+      actorUserId: session.userId,
       timestamp: new Date(),
     });
-    return result;
-  } catch (error) {
-    console.error("QR Scan Error:", error);
-    return { success: false, error: "Internal Server Error" };
+  });
+
+  if (!response.success) {
+    return { success: false, error: response.error };
   }
+
+  return response.data as ScannerScanResponse;
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,7 +858,8 @@ export async function processQRScanAction(input: {
 // ---------------------------------------------------------------------------
 
 export async function checkRegistrationStatus(input: {
-  shacklesId: string;
+  shacklesId?: string;
+  qrData?: string;
   eventId: string;
 }): Promise<{
   success: boolean;
@@ -1049,10 +868,10 @@ export async function checkRegistrationStatus(input: {
   participant?: { name: string; shacklesId: string | null };
   event?: { id: string; name: string; type: string; participationMode: string; minTeamSize: number | null; maxTeamSize: number | null };
 }> {
-  const { shacklesId, eventId } = input;
+  const { shacklesId, qrData, eventId } = input;
 
-  if (!shacklesId || !eventId) {
-    return { success: false, error: "Missing shacklesId or eventId" };
+  if (!eventId || (!shacklesId && !qrData)) {
+    return { success: false, error: "Missing qrData/shacklesId or eventId" };
   }
 
   const { allowed, error } = await checkEventStaff(eventId, Permission.SCAN_ATTENDANCE);
@@ -1061,11 +880,33 @@ export async function checkRegistrationStatus(input: {
   }
 
   try {
-    const normalizedId = normalizeShacklesId(shacklesId);
-    const user = await prisma.user.findUnique({
-      where: { shacklesId: normalizedId },
-      select: { id: true, firstName: true, lastName: true, shacklesId: true },
-    });
+    let user: { id: string; firstName: string; lastName: string; shacklesId: string | null } | null = null;
+
+    if (qrData) {
+      const activeYear = getActiveYear();
+      let decoded;
+      try {
+        decoded = decodeQrPayload(qrData);
+      } catch (e: any) {
+        return { success: false, error: e?.message || "Invalid QR payload" };
+      }
+      if (decoded.type !== "USER") {
+        return { success: false, error: "INVALID ENTITY TYPE" };
+      }
+      if (decoded.y !== activeYear) {
+        return { success: false, error: `QR code is from ${decoded.y}, not ${activeYear}` };
+      }
+      user = await prisma.user.findUnique({
+        where: { qrToken: decoded.uid },
+        select: { id: true, firstName: true, lastName: true, shacklesId: true },
+      });
+    } else if (shacklesId) {
+      const normalizedId = normalizeShacklesId(shacklesId);
+      user = await prisma.user.findUnique({
+        where: { shacklesId: normalizedId },
+        select: { id: true, firstName: true, lastName: true, shacklesId: true },
+      });
+    }
 
     if (!user) return { success: false, error: "Participant not found" };
 
@@ -1074,8 +915,8 @@ export async function checkRegistrationStatus(input: {
       select: { id: true },
     });
 
-    const event = await prisma.event.findUnique({
-      where: { id: eventId },
+    const event = await prisma.event.findFirst({
+      where: { id: eventId, year: getActiveYear(), isActive: true },
       select: { id: true, name: true, type: true, participationMode: true, teamMinSize: true, teamMaxSize: true },
     });
 
@@ -1114,7 +955,16 @@ export async function scannerRegisterForEvent(input: {
     return { success: false, error: "Missing shacklesId or eventId" };
   }
 
-  const { allowed, error } = await checkEventStaff(eventId, Permission.SCAN_ATTENDANCE);
+  const activeYear = getActiveYear();
+  const event = await prisma.event.findFirst({
+    where: { id: eventId, year: activeYear, isActive: true },
+    select: { id: true },
+  });
+  if (!event) {
+    return { success: false, error: "Event not found" };
+  }
+
+  const { allowed, error } = await checkEventStaff(event.id, Permission.ONSPOT_INDIVIDUAL_REG);
   if (!allowed) {
     return { success: false, error: error || "Forbidden" };
   }
@@ -1128,7 +978,7 @@ export async function scannerRegisterForEvent(input: {
     if (!user) return { success: false, error: "Participant not found" };
 
     const existingRegistration = await prisma.eventRegistration.findFirst({
-      where: { userId: user.id, eventId },
+      where: { userId: user.id, eventId: event.id },
       select: { id: true },
     });
 
@@ -1136,7 +986,6 @@ export async function scannerRegisterForEvent(input: {
       return { success: false, error: "Participant already registered for this event" };
     }
 
-    const activeYear = getActiveYear();
     const registration = await prisma.eventRegistration.create({
       data: { userId: user.id, eventId, year: activeYear, attended: false },
       select: { id: true },
@@ -1170,18 +1019,23 @@ export async function scannerCreateTeam(input: {
     return { success: false, error: "memberShacklesIds must be an array" };
   }
 
-  const { allowed, error } = await checkEventStaff(eventId, Permission.SCAN_ATTENDANCE);
+  const activeYear = getActiveYear();
+  const event = await prisma.event.findFirst({
+    where: { id: eventId, year: activeYear, isActive: true },
+    select: { id: true, type: true, participationMode: true, teamMinSize: true, teamMaxSize: true },
+  });
+
+  if (!event) return { success: false, error: "Event not found" };
+
+  const { allowed, error } = await checkEventStaff(event.id, Permission.ONSPOT_TEAM_REG);
   if (!allowed) {
     return { success: false, error: error || "Forbidden" };
   }
 
   try {
-    const event = await prisma.event.findUnique({
-      where: { id: eventId },
-      select: { type: true, teamMinSize: true, teamMaxSize: true },
-    });
-
-    if (!event) return { success: false, error: "Event not found" };
+    if (event.participationMode !== "TEAM") {
+      return { success: false, error: "This event is not a team event" };
+    }
 
     const normalizedCaptainId = normalizeShacklesId(scannedShacklesId);
     const captain = await prisma.user.findUnique({
@@ -1218,8 +1072,6 @@ export async function scannerCreateTeam(input: {
     if (new Set(memberIds).size !== memberIds.length) {
       return { success: false, error: "Duplicate members in team" };
     }
-
-    const activeYear = getActiveYear();
 
     const existingRegs = await prisma.eventRegistration.findMany({
       where: { eventId, userId: { in: [captain.id, ...memberIds] } },

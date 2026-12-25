@@ -2,12 +2,22 @@
 
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
-import { createRateLimiter, rateLimitPresets } from "@/lib/rate-limit";
+import { headers } from "next/headers";
+import {
+  createRateLimiter,
+  getClientIdentifierFromHeaders,
+  rateLimitPresets,
+} from "@/lib/rate-limit";
 import { getSession } from "@/lib/session";
 
-const contactRateLimiter = createRateLimiter({
+const contactAccountRateLimiter = createRateLimiter({
   ...rateLimitPresets.registration,
-  keyPrefix: "ratelimit:contact-form",
+  keyPrefix: "ratelimit:contact-form:account",
+});
+
+const contactIpRateLimiter = createRateLimiter({
+  ...rateLimitPresets.authIp,
+  keyPrefix: "ratelimit:contact-form:ip",
 });
 
 const ContactSchema = z.object({
@@ -27,8 +37,12 @@ export async function submitContactForm(data: unknown) {
   const { name, email, mobile, message } = result.data;
   const normalizedEmail = email.toLowerCase();
 
-  const rateLimitResult = await contactRateLimiter.limit(normalizedEmail);
-  if (!rateLimitResult.success) {
+  const clientIp = getClientIdentifierFromHeaders(await headers());
+  const [accountLimitResult, ipLimitResult] = await Promise.all([
+    contactAccountRateLimiter.limit(normalizedEmail),
+    contactIpRateLimiter.limit(clientIp),
+  ]);
+  if (!accountLimitResult.success || !ipLimitResult.success) {
     return { success: false, error: "Too many requests. Please try again later." };
   }
 

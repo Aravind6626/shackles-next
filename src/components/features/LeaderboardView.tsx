@@ -1,208 +1,174 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Download, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { getLeaderboardData } from '@/server/actions/marking'
-
-interface ComponentMark {
-  componentId: string
-  componentName: string
-  averageMarks: number
-  judgeCount: number
-}
-
-interface TeamLeaderboard {
-  rank: number
-  teamId: string
-  teamName: string
-  memberCount: number
-  totalMarks: number
-  submittedAt: string | Date | null
-  componentMarks: ComponentMark[]
-}
-
-interface Component {
-  id: string
-  name: string
-  order: number
-  weightPercentage: number | any
-  maxMarksForComponent: number
-}
-
-interface LeaderboardData {
-  eventId: string
-  criteriaName: string
-  maxMarks: number
-  numberOfJudges: number
-  components: Component[]
-  teams: TeamLeaderboard[]
-  totalTeamsSubmitted: number
-}
+import { getLeaderboardData, type LeaderboardData } from '@/server/actions/marking'
 
 interface LeaderboardViewProps {
   eventId: string
   onRefresh?: () => void
 }
 
-export function LeaderboardView({ eventId, onRefresh }: LeaderboardViewProps) {
+function escapeCsvCell(value: string | number): string {
+  const s = String(value)
+  const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s
+  return `"${neutralized.replace(/"/g, '""')}"`
+}
+
+export function LeaderboardView({ eventId }: LeaderboardViewProps) {
   const [leaderboard, setLeaderboard] = useState<LeaderboardData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const fetchLeaderboard = useCallback(async () => {
-    try {
-      setError('')
-      setLoading(true)
-      const response = await getLeaderboardData(eventId)
-
-      if (!response.success || !response.leaderboard) {
-        setError(response.error || 'Failed to fetch leaderboard')
-        setLoading(false)
-        return
-      }
-
-      setLeaderboard(response.leaderboard)
-    } catch (err) {
-      setError('Network error')
-      console.error(err)
-    } finally {
+    setError('')
+    setLoading(true)
+    const response = await getLeaderboardData(eventId)
+    if (!response.success || !response.leaderboard) {
+      setError(response.error || 'Failed to fetch leaderboard')
       setLoading(false)
+      return
     }
+    setLeaderboard(response.leaderboard)
+    setLoading(false)
   }, [eventId])
 
   useEffect(() => {
-    fetchLeaderboard()
+    void fetchLeaderboard()
   }, [fetchLeaderboard])
 
+  const handleExportCsv = () => {
+    if (!leaderboard) return
+    const headers = [
+      'Rank',
+      'Name',
+      'Code',
+      'Members',
+      ...leaderboard.components.map((c) => `${c.name} (/${c.maxMarks})`),
+      `Total (/${leaderboard.maxMarks})`,
+    ]
+    const rows = leaderboard.entries.map((e) => [
+      e.rank,
+      e.name,
+      e.subtitle || '',
+      e.memberCount,
+      ...leaderboard.components.map((c) => {
+        const match = e.criterionAverages.find((a) => a.criterionId === c.id)
+        return match ? match.average.toFixed(2) : '0.00'
+      }),
+      e.totalScore.toFixed(2),
+    ])
+    const csv = [headers, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\n')
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `leaderboard-${leaderboard.eventName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
   if (loading) {
-    return <div className="text-center py-8">Loading leaderboard...</div>
+    return <p className="py-8 text-center text-sm text-gray-500">Loading leaderboard...</p>
   }
 
   if (error) {
     return (
-      <Card className="bg-red-50 border-red-200">
-        <CardContent className="pt-6">
-          <p className="text-red-700">{error}</p>
-          <Button onClick={fetchLeaderboard} className="mt-4">Retry</Button>
-        </CardContent>
-      </Card>
+      <div className="rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">
+        <p>{error}</p>
+        <Button onClick={fetchLeaderboard} className="mt-3" size="sm">Retry</Button>
+      </div>
     )
   }
 
-  if (!leaderboard) {
+  if (!leaderboard || leaderboard.components.length === 0) {
     return (
-      <Card className="bg-yellow-50 border-yellow-200">
-        <CardContent className="pt-6">
-          <p className="text-yellow-700">No marking data available yet.</p>
-        </CardContent>
-      </Card>
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-800">
+        No scoring criteria configured for this event yet.
+      </div>
     )
   }
 
   return (
-    <div className="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Leaderboard - {leaderboard.criteriaName}</CardTitle>
-          <CardDescription>
-            Aggregated marks for {leaderboard.totalTeamsSubmitted} teams
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {/* Summary */}
-          <div className="grid grid-cols-3 gap-4">
-            <div className="bg-blue-50 p-4 rounded">
-              <div className="text-sm text-slate-600">Max Marks</div>
-              <div className="text-2xl font-bold text-blue-700">{leaderboard.maxMarks}</div>
-            </div>
-            <div className="bg-blue-50 p-4 rounded">
-              <div className="text-sm text-slate-600">Number of Judges</div>
-              <div className="text-2xl font-bold text-blue-700">{leaderboard.numberOfJudges}</div>
-            </div>
-            <div className="bg-green-50 p-4 rounded">
-              <div className="text-sm text-slate-600">Teams Submitted</div>
-              <div className="text-2xl font-bold text-green-700">{leaderboard.totalTeamsSubmitted}</div>
-            </div>
-          </div>
+    <div className="space-y-4">
+      <div className="grid grid-cols-3 gap-3">
+        <div className="rounded-xl bg-gray-50 border border-gray-200 p-3.5">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Max Marks</p>
+          <p className="text-2xl font-bold text-gray-900 mt-0.5">{leaderboard.maxMarks}</p>
+        </div>
+        <div className="rounded-xl bg-gray-50 border border-gray-200 p-3.5">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Judges</p>
+          <p className="text-2xl font-bold text-gray-900 mt-0.5">{leaderboard.numberOfJudges}</p>
+        </div>
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Scored</p>
+          <p className="text-2xl font-bold text-emerald-800 mt-0.5">{leaderboard.totalScored}</p>
+        </div>
+      </div>
 
-          {/* Leaderboard Table */}
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-sm">
-              <thead>
-                <tr className="border-b-2 border-slate-300 bg-slate-50">
-                  <th className="text-left py-3 px-3 font-semibold">Rank</th>
-                  <th className="text-left py-3 px-3 font-semibold">Team Name</th>
-                  <th className="text-center py-3 px-3 font-semibold">Members</th>
-                  {leaderboard.components.map(comp => (
-                    <th key={comp.id} className="text-right py-3 px-3">
-                      <div className="font-semibold">{comp.name}</div>
-                      <div className="text-xs text-slate-500">{comp.maxMarksForComponent}</div>
-                    </th>
-                  ))}
-                  <th className="text-right py-3 px-3 font-semibold border-l border-slate-300">
-                    Total Marks
-                  </th>
-                  <th className="text-center py-3 px-3 font-semibold text-xs">Submitted</th>
+      <div className="overflow-x-auto rounded-xl border border-gray-200">
+        <table className="w-full border-collapse text-sm">
+          <thead>
+            <tr className="border-b border-gray-200 bg-gray-50 text-xs uppercase text-gray-500">
+              <th className="py-3 px-3 text-left">Rank</th>
+              <th className="py-3 px-3 text-left">Name</th>
+              <th className="py-3 px-3 text-center">Members</th>
+              {leaderboard.components.map((comp) => (
+                <th key={comp.id} className="py-3 px-3 text-right">
+                  <div>{comp.name}</div>
+                  <div className="font-normal text-gray-400">/{comp.maxMarks}</div>
+                </th>
+              ))}
+              <th className="py-3 px-3 text-right border-l border-gray-200">Total</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {leaderboard.entries.length === 0 ? (
+              <tr>
+                <td colSpan={leaderboard.components.length + 4} className="py-8 text-center text-gray-500">
+                  No scores entered yet.
+                </td>
+              </tr>
+            ) : (
+              leaderboard.entries.map((entry, idx) => (
+                <tr key={entry.entryId} className="hover:bg-gray-50">
+                  <td className="py-3 px-3 font-bold text-base">
+                    {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : entry.rank}
+                  </td>
+                  <td className="py-3 px-3">
+                    <p className="font-semibold text-gray-900">{entry.name}</p>
+                    {entry.subtitle && <p className="text-[11px] font-mono text-gray-400">{entry.subtitle}</p>}
+                  </td>
+                  <td className="py-3 px-3 text-center text-gray-600">{entry.memberCount}</td>
+                  {leaderboard.components.map((comp) => {
+                    const avg = entry.criterionAverages.find((a) => a.criterionId === comp.id)
+                    return (
+                      <td key={comp.id} className="py-3 px-3 text-right text-gray-700 font-medium">
+                        {avg ? avg.average.toFixed(2) : '—'}
+                      </td>
+                    )
+                  })}
+                  <td className="py-3 px-3 text-right border-l border-gray-200 font-black text-gray-900">
+                    {entry.totalScore.toFixed(2)}
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {leaderboard.teams.length === 0 ? (
-                  <tr>
-                    <td colSpan={leaderboard.components.length + 5} className="text-center py-4 text-slate-500">
-                      No teams with submitted marks
-                    </td>
-                  </tr>
-                ) : (
-                  leaderboard.teams.map((team, idx) => (
-                    <tr
-                      key={team.teamId}
-                      className={`border-b border-slate-200 ${
-                        idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'
-                      } hover:bg-blue-50 transition`}
-                    >
-                      <td className="py-3 px-3">
-                        <div className="font-bold text-lg">
-                          {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : team.rank}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 font-medium">{team.teamName}</td>
-                      <td className="text-center py-3 px-3">{team.memberCount}</td>
-                      {leaderboard.components.map(comp => {
-                        const componentMark = team.componentMarks.find(
-                          cm => cm.componentId === comp.id
-                        )
-                        return (
-                          <td key={comp.id} className="text-right py-3 px-3">
-                            <div className="font-semibold">
-                              {componentMark ? componentMark.averageMarks.toFixed(2) : '—'}
-                            </div>
-                            <div className="text-xs text-slate-500">
-                              {componentMark ? `(${componentMark.judgeCount} judges)` : ''}
-                            </div>
-                          </td>
-                        )
-                      })}
-                      <td className="text-right py-3 px-3 font-bold text-lg border-l border-slate-300">
-                        {team.totalMarks.toFixed(2)}
-                      </td>
-                      <td className="text-center py-3 px-3 text-xs">
-                        {team.submittedAt
-                          ? new Date(team.submittedAt).toLocaleDateString()
-                          : '—'}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
 
-          <Button onClick={fetchLeaderboard} variant="outline" className="w-full">
-            Refresh Leaderboard
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" onClick={fetchLeaderboard} variant="outline" size="sm" className="cursor-pointer">
+          <RefreshCw size={14} className="mr-1.5" /> Refresh
+        </Button>
+        {leaderboard.entries.length > 0 && (
+          <Button type="button" onClick={handleExportCsv} variant="outline" size="sm" className="cursor-pointer">
+            <Download size={14} className="mr-1.5" /> Export CSV
           </Button>
-        </CardContent>
-      </Card>
+        )}
+      </div>
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { getSession } from "@/lib/session";
+import { requireAdmin } from "@/lib/session";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import LiveSyncRefresher from "@/components/common/LiveSyncRefresher";
@@ -7,15 +7,12 @@ import { getCachedDashboardStats } from "@/lib/cached-queries";
 
 export default async function AdminDashboard() {
   const activeYear = getActiveYear();
-  // Get session
-  const session = await getSession();
-  if (!session || !session.userId) {
-    redirect('/login');
-  }
+  // Only ADMIN accounts may view the admin dashboard.
+  const session = await requireAdmin();
 
   // Fetch user data
   const user = await prisma.user.findUnique({
-    where: { id: session.userId as string },
+    where: { id: String(session.userId) },
     include: {
       payment: true,
       accommodation: true,
@@ -55,7 +52,7 @@ export default async function AdminDashboard() {
     return type === 'SPECIAL' && !event.name.toLowerCase().includes('workshop');
   });
   const registrationsPerEvent = events.map((event) =>
-    event.registrations.reduce((sum, registration) => sum + (registration.teamSize || 1), 0)
+    event.registrations.reduce((sum, registration) => sum + (registration.teamId ? 1 : registration.teamSize || 1), 0)
   );
   const maxRegistrations = Math.max(1, ...registrationsPerEvent);
 
@@ -354,14 +351,14 @@ export default async function AdminDashboard() {
               <p className="text-gray-900 font-semibold text-sm">Live Dashboard</p>
             </a>
 
-            {/* Staff Assignment */}
+            {/* Volunteer Assignment */}
             <a href="/admin/staff-management" className="bg-white rounded-lg shadow-md p-6 hover:shadow-lg transition-shadow text-center">
               <div className="bg-yellow-100 w-16 h-16 rounded-lg flex items-center justify-center mx-auto mb-3">
                 <svg className="w-8 h-8 text-yellow-600" fill="currentColor" viewBox="0 0 20 20">
                   <path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zM17 6a3 3 0 11-6 0 3 3 0 016 0zM12.93 17c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0119 16v1h-6.07zM6 11a5 5 0 015 5v1H1v-1a5 5 0 015-5z"></path>
                 </svg>
               </div>
-              <p className="text-gray-900 font-semibold text-sm">Staff Assignment</p>
+              <p className="text-gray-900 font-semibold text-sm">Volunteer Assignment</p>
             </a>
           </div>
         </div>
@@ -379,7 +376,7 @@ export default async function AdminDashboard() {
                   <p className="text-gray-500 text-sm">No technical events found.</p>
                 )}
                 {technicalEvents.map((event) => {
-                  const count = event.registrations.reduce((sum, registration) => sum + (registration.teamSize || 1), 0);
+                  const count = event.registrations.reduce((sum, registration) => sum + (registration.teamId ? 1 : registration.teamSize || 1), 0);
                   const width = Math.round((count / maxRegistrations) * 100);
                   return (
                     <div key={event.id} className="flex items-center gap-2 sm:gap-4">
@@ -403,7 +400,7 @@ export default async function AdminDashboard() {
                   <p className="text-gray-500 text-sm">No non-technical events found.</p>
                 )}
                 {nonTechnicalEvents.map((event) => {
-                  const count = event.registrations.reduce((sum, registration) => sum + (registration.teamSize || 1), 0);
+                  const count = event.registrations.reduce((sum, registration) => sum + (registration.teamId ? 1 : registration.teamSize || 1), 0);
                   const width = Math.round((count / maxRegistrations) * 100);
                   return (
                     <div key={event.id} className="flex items-center gap-2 sm:gap-4">
@@ -427,7 +424,7 @@ export default async function AdminDashboard() {
                   <p className="text-gray-500 text-sm">No special events found.</p>
                 )}
                 {specialEvents.map((event) => {
-                  const count = event.registrations.reduce((sum, registration) => sum + (registration.teamSize || 1), 0);
+                  const count = event.registrations.reduce((sum, registration) => sum + (registration.teamId ? 1 : registration.teamSize || 1), 0);
                   const width = Math.round((count / maxRegistrations) * 100);
                   return (
                     <div key={event.id} className="flex items-center gap-2 sm:gap-4">
@@ -451,7 +448,7 @@ export default async function AdminDashboard() {
                   <p className="text-gray-500 text-sm">No workshops found.</p>
                 )}
                 {workshopEvents.map((event) => {
-                  const count = event.registrations.reduce((sum, registration) => sum + (registration.teamSize || 1), 0);
+                  const count = event.registrations.reduce((sum, registration) => sum + (registration.teamId ? 1 : registration.teamSize || 1), 0);
                   const width = Math.round((count / maxRegistrations) * 100);
                   return (
                     <div key={event.id} className="flex items-center gap-2 sm:gap-4">

@@ -9,6 +9,7 @@ import {
   registerForIndividualEvent,
   createTeamViaForm,
   joinTeamViaCode,
+  completeTeamRegistration,
   getMyRegistrations
 } from '@/server/actions/event-registration';
 
@@ -167,7 +168,9 @@ export default function EventCategoryPage({
 
   // Registration form state
   const [teamName, setTeamName] = useState('');
-  const [joinCode, setJoinCode] = useState(searchParams.get("teamCode") || '');
+  const [joinCode, setJoinCode] = useState(
+    searchParams.get("joinCode") || searchParams.get("teamCode") || ''
+  );
   const [inviteToken, setInviteToken] = useState(searchParams.get("inviteToken") || '');
   const [latestTeamCode, setLatestTeamCode] = useState<string | null>(null);
 
@@ -208,8 +211,11 @@ export default function EventCategoryPage({
 
   const [inviteHandled, setInviteHandled] = useState(false);
 
+  const effectiveCodeFromUrl =
+    teamCodeFromUrl || searchParams.get("joinCode") || searchParams.get("teamCode") || undefined;
+
   const handleOpenEvent = (event: Event) => {
-    if (!(teamCodeFromUrl && !inviteHandled)) {
+    if (!(effectiveCodeFromUrl && !inviteHandled)) {
       setTeamName('');
       setJoinCode('');
       setLatestTeamCode(null);
@@ -222,7 +228,7 @@ export default function EventCategoryPage({
   // ── Auto-join from invite link ─────────────────────────────────────────────
 
   useEffect(() => {
-    if (inviteHandled || !teamCodeFromUrl || events.length === 0) return;
+    if (inviteHandled || !effectiveCodeFromUrl || events.length === 0) return;
     setInviteHandled(true);
 
     // Find the team event that matches (team events only have teamCode-based join)
@@ -235,7 +241,7 @@ export default function EventCategoryPage({
     }
 
     setSelectedEvent(teamEvent);
-    setJoinCode(teamCodeFromUrl);
+    setJoinCode(effectiveCodeFromUrl);
 
     // Auto-submit the join request if we have an inviteToken
     if (inviteTokenFromUrl) {
@@ -245,7 +251,7 @@ export default function EventCategoryPage({
         try {
           const res = await joinTeamViaCode({
             eventName: teamEvent.name,
-            teamCode: teamCodeFromUrl,
+            teamCode: effectiveCodeFromUrl,
             inviteToken: inviteTokenFromUrl,
           });
 
@@ -265,7 +271,7 @@ export default function EventCategoryPage({
         }
       })();
     }
-  }, [teamCodeFromUrl, inviteTokenFromUrl, events, inviteHandled, fetchMyRegistrations]);
+  }, [effectiveCodeFromUrl, inviteTokenFromUrl, events, inviteHandled, fetchMyRegistrations]);
 
   // Close modal on Escape
   useEffect(() => {
@@ -369,6 +375,40 @@ export default function EventCategoryPage({
 
   function isRegistered(eventId: string): boolean {
     return !!myTeamsByEventId[eventId] || individualEventIds.includes(eventId);
+  }
+
+  async function handleLockTeam() {
+    if (!selectedEvent) return;
+    const myTeam = myTeamsByEventId[selectedEvent.id];
+    if (!myTeam || !myTeam.teamCode) return;
+
+    const ok = window.confirm(
+      `Lock team "${myTeam.teamName}"? Once locked, you cannot unlock it yourself — only an admin can unlock it if you request changes.`
+    );
+    if (!ok) return;
+
+    setRegistering(true);
+    setFeedback(null);
+    try {
+      const res = await completeTeamRegistration({
+        eventName: selectedEvent.name,
+        teamCode: myTeam.teamCode,
+      });
+
+      if (!res.success) {
+        setFeedbackType('error');
+        setFeedback(res.error ?? 'Failed to lock team.');
+        return;
+      }
+      setFeedbackType('success');
+      setFeedback(res.message || 'Team locked successfully!');
+      await fetchMyRegistrations();
+    } catch {
+      setFeedbackType('error');
+      setFeedback('Network error. Please try again.');
+    } finally {
+      setRegistering(false);
+    }
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -563,41 +603,103 @@ export default function EventCategoryPage({
                   <div className="space-y-3">
                     {myTeamsByEventId[selectedEvent.id] ? (
                       // Already in a team
-                      <div className="space-y-3">
-                        <div className="rounded-lg border border-green-200 bg-green-50 px-4 py-3">
-                          <p className="text-sm font-semibold text-green-700">✓ Registered</p>
-                          <div className="mt-1.5 flex items-center gap-2">
-                            <p className="text-xs text-gray-600">
-                              Team: <span className="font-semibold text-gray-800">{myTeamsByEventId[selectedEvent.id].teamName}</span>
-                            </p>
-                            {myTeamsByEventId[selectedEvent.id].isLeader && (
-                              <span className="rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-semibold text-gray-600">Leader</span>
+                      (() => {
+                        const myTeam = myTeamsByEventId[selectedEvent.id];
+                        const isLocked = myTeam.teamStatus === 'LOCKED';
+                        const minSize = selectedEvent.teamMinSize ?? 2;
+                        const canLock = myTeam.isLeader && !isLocked && myTeam.memberCount >= minSize;
+
+                        return (
+                          <div className="space-y-3">
+                            <div className="rounded-lg border border-green-200 bg-green-50 px-4 py-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-sm font-semibold text-green-700">✓ Registered</p>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                                    isLocked
+                                      ? 'border border-emerald-300 bg-emerald-100 text-emerald-800'
+                                      : 'border border-amber-300 bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {isLocked ? 'Locked' : 'Open'}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 flex items-center gap-2">
+                                <p className="text-xs text-gray-600">
+                                  Team: <span className="font-semibold text-gray-800">{myTeam.teamName}</span>
+                                </p>
+                                {myTeam.isLeader && (
+                                  <span className="rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-semibold text-gray-600">Leader</span>
+                                )}
+                              </div>
+                              {myTeam.teamCode && (
+                                <div className="mt-2 flex flex-wrap gap-4">
+                                  <div>
+                                    <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Team Code</p>
+                                    <p className="font-mono text-base font-bold tracking-widest text-gray-900">
+                                      {myTeam.teamCode}
+                                    </p>
+                                  </div>
+                                  {!isLocked && myTeam.joinCode && (
+                                    <div>
+                                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Join Code</p>
+                                      <p className="font-mono text-base font-bold tracking-widest text-gray-900">
+                                        {myTeam.joinCode}
+                                      </p>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              <p className="mt-1 text-xs text-gray-500">
+                                {myTeam.memberCount} / {selectedEvent.teamMaxSize ?? '∞'} members joined
+                              </p>
+                            </div>
+
+                            {myTeam.canInvite && (
+                              <button
+                                type="button"
+                                onClick={() => setShowInviteModal(true)}
+                                className="w-full cursor-pointer rounded-lg border border-dashed border-gray-300 bg-white px-4 py-3 text-left transition hover:border-gray-400 hover:bg-gray-50"
+                              >
+                                <p className="text-sm font-semibold text-gray-800">+ Invite Teammates</p>
+                                <p className="mt-0.5 text-xs text-gray-500">Send email invites with team code & join link</p>
+                              </button>
+                            )}
+
+                            {myTeam.isLeader && !isLocked && (
+                              <div className="space-y-1.5">
+                                <button
+                                  type="button"
+                                  onClick={handleLockTeam}
+                                  disabled={registering || !canLock}
+                                  className="w-full cursor-pointer rounded-lg bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  {registering ? 'Locking…' : 'Lock Team'}
+                                </button>
+                                {!canLock ? (
+                                  <p className="text-xs text-amber-700">
+                                    Need at least {minSize} members to lock the team.
+                                  </p>
+                                ) : (
+                                  <p className="text-xs text-gray-500">
+                                    Once locked, you cannot unlock the team yourself — only an admin can unlock it.
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {isLocked && (
+                              <p className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
+                                This team is locked and cannot be unlocked by members. Please contact an admin if you need to unlock or update your team.
+                              </p>
+                            )}
+
+                            {!myTeam.isLeader && !isLocked && (
+                              <p className="text-xs text-gray-500">You joined as a member. Only the team leader can invite others or lock the team.</p>
                             )}
                           </div>
-                          {myTeamsByEventId[selectedEvent.id].teamCode && (
-                            <p className="mt-2 font-mono text-lg font-bold tracking-widest text-gray-900">
-                              {myTeamsByEventId[selectedEvent.id].teamCode}
-                            </p>
-                          )}
-                          <p className="mt-1 text-xs text-gray-500">
-                            {myTeamsByEventId[selectedEvent.id].memberCount} / {selectedEvent.teamMaxSize ?? '∞'} members joined
-                          </p>
-                        </div>
-
-                        {myTeamsByEventId[selectedEvent.id].canInvite && (
-                          <button
-                            onClick={() => setShowInviteModal(true)}
-                            className="w-full rounded-lg border border-dashed border-gray-300 bg-white px-4 py-3 text-left transition hover:border-gray-400 hover:bg-gray-50"
-                          >
-                            <p className="text-sm font-semibold text-gray-800">+ Invite Teammates</p>
-                            <p className="mt-0.5 text-xs text-gray-500">Send email invites with team code & join link</p>
-                          </button>
-                        )}
-
-                        {!myTeamsByEventId[selectedEvent.id].isLeader && (
-                          <p className="text-xs text-gray-500">You joined as a member. Only the team leader can invite others.</p>
-                        )}
-                      </div>
+                        );
+                      })()
                     ) : (
                       // Not yet registered for team event
                       <div className="space-y-3">

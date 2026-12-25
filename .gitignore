@@ -64,6 +64,3 @@ next-env.d.ts
 
 #Rules RAG
 rules-md/
-
-#Script files
-scripts

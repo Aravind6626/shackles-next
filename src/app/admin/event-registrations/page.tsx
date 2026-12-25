@@ -10,7 +10,7 @@ export default async function AdminEventRegistrationsPage({ searchParams }: { se
   const session = await getSession();
   if (!session?.userId) redirect("/login");
   const user = await prisma.user.findUnique({ where: { id: session.userId as string } });
-  if (!user || (user.role !== "ADMIN" && user.role !== "VOLUNTEER" && user.role !== "COORDINATOR")) redirect("/login");
+  if (!user || (user.role !== "ADMIN" && user.role !== "COORDINATOR")) redirect("/login");
 
   let allowedEventIds: string[] | null = null;
   if (user.role !== "ADMIN") {
@@ -99,7 +99,7 @@ export default async function AdminEventRegistrationsPage({ searchParams }: { se
   const totals = filtered.reduce(
     (acc, evt) => {
       acc.registrations += evt.registrations.reduce(
-        (sum, reg) => sum + (reg.teamId ? reg.teamSize || 1 : 1),
+        (sum, reg) => sum + (reg.teamId ? 1 : reg.teamSize || 1),
         0
       );
       acc.events += 1;

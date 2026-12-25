@@ -1,14 +1,14 @@
 import RegistrationForm from "@/components/features/RegistrationForm";
 import { getActiveYearShort } from "@/lib/edition";
+import { isOnlineRegistrationOpen } from "@/lib/registration-window";
 import { redirect } from "next/navigation";
-import { REGISTRATION_TARGET_TIME } from "@/components/features/CountdownOptimized";
+
+export const dynamic = "force-dynamic";
 
 export default function RegisterPage() {
   const activeYearShort = getActiveYearShort();
 
-  // Hard server-side enforcement
-  // eslint-disable-next-line react-hooks/purity
-  if (Date.now() >= REGISTRATION_TARGET_TIME) {
+  if (!isOnlineRegistrationOpen()) {
     redirect("/onspot-registration");
   }
 

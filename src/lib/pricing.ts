@@ -6,6 +6,7 @@ export type PassConfig = {
   amount: number;
   packageType: PackageType;
   codeSuffix: "G" | "W" | "C";
+  qrImage: string;
 };
 
 /**
@@ -16,23 +17,26 @@ export const PASS_PRICING: Record<RegistrationType, PassConfig> = {
   GENERAL: {
     id: "GENERAL",
     label: "General",
-    amount: 500,
+    amount: 299,
     packageType: "EVENT_ONLY",
     codeSuffix: "G",
+    qrImage: "/payment_request/299_qr.webp",
   },
   WORKSHOP: {
     id: "WORKSHOP",
     label: "Workshop",
-    amount: 300,
+    amount: 199,
     packageType: "WORKSHOP_ONLY",
     codeSuffix: "W",
+    qrImage: "/payment_request/199_qr.webp",
   },
   COMBO: {
     id: "COMBO",
     label: "Combo",
-    amount: 800,
+    amount: 449,
     packageType: "COMBO",
     codeSuffix: "C",
+    qrImage: "/payment_request/449_qr.webp",
   },
 };
 

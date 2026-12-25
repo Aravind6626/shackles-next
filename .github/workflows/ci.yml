@@ -83,16 +83,25 @@ jobs:
         run: npm run db:drift:check
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
+          DIRECT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
 
       - name: Apply database migrations
         run: npx prisma migrate deploy
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
+          DIRECT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
+
+      - name: Apply RAG vector schema
+        run: npm run rag:init
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
+          DIRECT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
 
       - name: Unit & Integration Tests
         run: npx vitest run --coverage --passWithNoTests
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
+          DIRECT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
           SESSION_SECRET: ci-test-session-secret-32-characters-x
           ACTIVE_YEAR: "2026"
           ACTIVE_PUBLIC_DOMAIN: localhost
@@ -102,6 +111,7 @@ jobs:
         run: npm run build
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
+          DIRECT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_test
           SESSION_SECRET: ci-build-session-secret-32-characters
           ACTIVE_YEAR: "2026"
           ACTIVE_PUBLIC_DOMAIN: localhost
@@ -162,6 +172,14 @@ jobs:
         run: npx prisma migrate deploy
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_e2e
+          DIRECT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_e2e
+
+      - name: Apply RAG vector schema
+        if: hashFiles('tests/e2e/**/*.spec.ts') != ''
+        run: npm run rag:init
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_e2e
+          DIRECT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shackles_e2e
 
       - name: Run E2E tests
         if: hashFiles('tests/e2e/**/*.spec.ts') != ''

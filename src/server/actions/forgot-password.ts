@@ -5,13 +5,28 @@ import { sendResetEmail } from "@/lib/email";
 import crypto from "crypto";
 import { hash } from "bcryptjs";
 import { z } from "zod";
+import { headers } from "next/headers";
 import { BCRYPT_ROUNDS } from "@/lib/crypto-config";
-import { createRateLimiter, rateLimitPresets } from "@/lib/rate-limit";
+import {
+  createRateLimiter,
+  getClientIdentifierFromHeaders,
+  rateLimitPresets,
+} from "@/lib/rate-limit";
 
-// M6: Rate limiter for password reset requests
+// M6: Rate limiter for password reset requests (per-account and per-IP)
 const resetRateLimiter = createRateLimiter({
   ...rateLimitPresets.auth,
-  keyPrefix: "ratelimit:password-reset",
+  keyPrefix: "ratelimit:password-reset:account",
+});
+
+const resetIpRateLimiter = createRateLimiter({
+  ...rateLimitPresets.authIp,
+  keyPrefix: "ratelimit:password-reset:ip",
+});
+
+const resetSubmitRateLimiter = createRateLimiter({
+  ...rateLimitPresets.authIp,
+  keyPrefix: "ratelimit:password-reset-submit:ip",
 });
 
 // ----------------------------------------------------
@@ -29,9 +44,13 @@ export async function requestPasswordReset(prevState: unknown, formData: FormDat
   }
   const normalizedEmail = emailResult.data.toLowerCase();
 
-  // M6: Rate limit by normalized email to prevent spam
-  const rateLimitResult = await resetRateLimiter.limit(normalizedEmail);
-  if (!rateLimitResult.success) {
+  // M6: Rate limit by normalized email and client IP to prevent spam/abuse
+  const clientIp = getClientIdentifierFromHeaders(await headers());
+  const [accountLimitResult, ipLimitResult] = await Promise.all([
+    resetRateLimiter.limit(normalizedEmail),
+    resetIpRateLimiter.limit(clientIp),
+  ]);
+  if (!accountLimitResult.success || !ipLimitResult.success) {
     return { success: false, error: "Too many requests. Please try again later.", message: "" };
   }
 
@@ -109,6 +128,12 @@ export async function resetPassword(prevState: unknown, formData: FormData) {
 
   const { token, newPassword } = validation.data;
 
+  const requestIp = getClientIdentifierFromHeaders(await headers());
+  const submitLimit = await resetSubmitRateLimiter.limit(requestIp);
+  if (!submitLimit.success) {
+    return { success: false, error: "Too many requests. Please try again later.", message: "" };
+  }
+
   try {
     // C4: Hash the incoming token before querying the DB
     const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
@@ -130,15 +155,19 @@ export async function resetPassword(prevState: unknown, formData: FormData) {
     // 3. Hash new password with centralized cost factor
     const hashedPassword = await hash(newPassword, BCRYPT_ROUNDS);
 
-    // 4. Update user password and clear token
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        password: hashedPassword,
-        resetToken: null,
-        resetTokenExpiry: null
-      }
-    });
+    // 4. Update user password, invalidate existing sessions, and clear token
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: user.id },
+        data: {
+          password: hashedPassword,
+          resetToken: null,
+          resetTokenExpiry: null,
+          sessionVersion: { increment: 1 },
+        },
+      }),
+      prisma.session.deleteMany({ where: { userId: user.id } }),
+    ]);
 
     // Success response should ideally redirect, but we'll return success: true
     // creating a success message for UI to handle redirect or show link

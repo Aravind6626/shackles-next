@@ -142,7 +142,7 @@ export async function processQRScan(
     console.error("Error processing QR scan:", err);
     return {
       success: false,
-      error: `Scan processing failed: ${String(err)}`,
+      error: "Scan processing failed. Please try again.",
     };
   }
 }
@@ -300,6 +300,13 @@ async function processStructuredScan(
       };
     }
   } else if (payload.operationType === "KIT") {
+    if (!payload.actorUserId) {
+      return {
+        success: false,
+        error: "Authenticated staff actor is required to issue a kit.",
+      };
+    }
+
     // Atomic conditional update prevents issuing multiple kits for the same participant.
     const performKitIssue = async (tx: Prisma.TransactionClient) => {
       const updated = await tx.user.updateMany({
@@ -307,7 +314,7 @@ async function processStructuredScan(
         data: {
           kitStatus: "ISSUED",
           kitIssuedAt: new Date(),
-          kitIssuedBy: payload.actorUserId || payload.stationId,
+          kitIssuedBy: payload.actorUserId,
         },
       });
 

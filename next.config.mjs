@@ -111,10 +111,11 @@ const nextConfig = {
     const isDev = process.env.NODE_ENV === "development";
 
     // In dev we allow eval for React Refresh and inline for HMR tooling.
-    // In prod we keep it stricter: no eval, but still allow inline for Next's scripts.
+    // Both dev and prod allow 'wasm-unsafe-eval' so zxing-wasm / barcode-detector
+    // can compile its QR decoding WASM module.
     const scriptSrc = isDev
-        ? "'self' 'unsafe-inline' 'unsafe-eval'"
-        : "'self' 'unsafe-inline'";
+        ? "'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'"
+        : "'self' 'unsafe-inline' 'wasm-unsafe-eval'";
 
     // Only emit upgrade-insecure-requests on HTTPS production deployments
     // (sending it on http://localhost upgrades CSS/JS/font requests to broken https://).
